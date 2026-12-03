@@ -131,7 +131,9 @@
         Client-supplied secret fields are rejected on create and update
         The secret is returned exactly once on create and once after rotation, and is never returned by GET, list, or normal PATCH
         V1 rotation immediately replaces the previous secret, so the receiver must be updated before the next delivery attempt
-        User-provided endpoint URLs must not resolve to loopback, private, or link-local addresses; redirects are rejected in v1
+        Runtime decryption is worker-only: the API encrypts on create and rotate but never decrypts; offline master-key rotation is a separate procedure with the API and worker stopped (D4a)
+        User-provided endpoint URLs must not resolve to loopback, private, link-local, or unspecified addresses
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
 
     Event and Delivery Rules
         Each event has a unique persistent event ID, payload, event type, and owning user
@@ -153,7 +155,8 @@
         The HMAC key is the UTF-8 bytes of the complete returned signing secret, including the whsec_ prefix
         Endpoint signing secrets are encrypted at rest with AES-256-GCM and are never returned by GET, list, or normal PATCH
         Receivers deduplicate by the persistent event ID
-        SSRF protection applies to user-provided endpoint URLs; redirects are rejected in v1
+        SSRF protection applies to user-provided endpoint URLs
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
 
 ## 5 : Event Lifecycle
 
@@ -175,8 +178,9 @@
         A worker takes the event from the queue
         The worker sends an HTTP request to the endpoint URL
         The request includes X-Webhook-Event-Id, X-Webhook-Signature, and X-Webhook-Timestamp
-        The request has a 10-second timeout
+        The request has a 10-second timeout covering DNS, connect, TLS, upload, and response body read
         The attempt is recorded with the HTTP response, status code, error message, and attempt number
+        The stored response body is capped at 4,096 bytes while reading; the rest is discarded and never buffered
 
     Delivery Outcome
         The delivery status is pending, success, retrying, or failed
@@ -212,7 +216,7 @@
         The worker sends an HTTP request to the endpoint URL
         The request carries the event payload
         The request includes X-Webhook-Event-Id, X-Webhook-Signature, and X-Webhook-Timestamp
-        Each request has a 10-second timeout
+        Each request has a 10-second timeout covering DNS, connect, TLS, upload, and response body read
 
     Signature
         The signature is HMAC-SHA256 over the raw payload and the timestamp
@@ -220,6 +224,7 @@
 
     Attempt Recording
         Every attempt stores the HTTP response, status code, error message, and attempt number
+        The stored response body is capped at 4,096 bytes while reading; the rest is discarded and never buffered
         The delivery status is pending, success, retrying, or failed
 
     At-Least-Once Delivery
@@ -239,7 +244,8 @@
         Documented failure testing covers network failures, timeouts, and unavailable target servers
         2xx is success
         408, 425, 429, 5xx, network errors, and timeouts are retryable
-        Other 4xx responses and rejected redirects are terminal failures
+        Other 4xx responses are terminal failures
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
 
     Attempt Limit
         A delivery is attempted at most 5 times
@@ -249,7 +255,7 @@
         Full jitter is applied
 
     Timeout
-        Each HTTP request has a 10-second timeout
+        Each HTTP request has a 10-second timeout covering DNS, connect, TLS, upload, and response body read
 
     Exhaustion
         A delivery that exhausts all retries is marked failed
@@ -283,8 +289,11 @@
         POST /api/v1/deliveries/:id/retry resends a delivery
 
     SSRF Rejection
-        User-provided endpoint URLs must not resolve to loopback, private, or link-local addresses; redirects are rejected in v1
-        The exact error response for a rejected URL is not documented
+        User-provided endpoint URLs must not resolve to loopback, private, link-local, or unspecified addresses
+        Every A and AAAA record is checked; any blocked record rejects the URL
+        The worker connects to a validated IP address while keeping the original hostname for the HTTP Host header and TLS SNI
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
+        A rejected URL returns 400 with code ssrf_blocked (D31)
 
     Duplicate Delivery
         At-least-once delivery means duplicates are possible
@@ -312,16 +321,24 @@
         The HMAC key is the UTF-8 bytes of the complete returned signing secret, including the whsec_ prefix
         The timestamp prevents replay attacks
 
+    Secret Encryption
+        Signing secrets are encrypted at rest with AES-256-GCM
+        In the API and worker runtime, only the worker decrypts a stored secret for delivery signing; the API encrypts on create and rotate but never decrypts
+        Offline SECRET_ENCRYPTION_KEY rotation is a separate maintenance procedure run with the API and worker stopped; its one-off tool is the only other decryptor (D4a)
+
     Deduplication
         Every event has a unique persistent event ID
         The event ID is sent in X-Webhook-Event-Id
         Receivers deduplicate at-least-once deliveries with the event ID
 
     SSRF Protection
-        User-provided endpoint URLs must not resolve to loopback addresses (localhost, 127.x, ::1)
-        Private ranges (10.x, 172.16.x-172.31.x, 192.168.x) are blocked
-        Link-local addresses (169.254.x) are blocked
-        Redirects are rejected in v1
+        User-provided endpoint URLs must not resolve to loopback addresses (localhost, 127.0.0.0/8, ::1)
+        Private ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7) are blocked
+        Link-local addresses (169.254.0.0/16, fe80::/10) are blocked
+        Unspecified addresses (0.0.0.0, ::) are blocked, including IPv4-mapped IPv6 forms
+        All A and AAAA records are checked; any blocked record rejects the URL
+        The delivery connection is pinned to a validated address while the original hostname is kept for the HTTP Host header and TLS SNI
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
 
     Scope Reduction
         v1 has no frontend or dashboard
@@ -381,7 +398,8 @@
     Retry and DLQ
         A failed delivery is retried up to 5 attempts
         Backoff waits are 1s, 2s, 4s, and 8s with jitter
-        Each request has a 10-second timeout
+        Each request has a 10-second timeout covering DNS, connect, TLS, upload, and response body read
+        Concurrent workers never execute the same delivery at the same time, and attempt numbers are unique per delivery
         A delivery that exhausts retries has failed status
         The failed status is the Dead Letter Queue and no separate table is used
         POST /api/v1/deliveries/:id/retry manually resends a delivery
@@ -396,7 +414,8 @@
     Security
         User API keys authenticate all user data routes and are restricted to the authenticated user's resources
         API key management is admin-only through a separate bootstrap key, which cannot access user data routes
-        SSRF protection blocks loopback, private, and link-local addresses; redirects are rejected in v1
+        SSRF protection blocks loopback, private, link-local, and unspecified addresses
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
         Signatures use the UTF-8 bytes of the complete returned signing secret, including the whsec_ prefix
 
     Queue and Workers
@@ -416,7 +435,7 @@
 
     Performance
         A k6 load test is run under high request volumes
-        Numeric throughput and latency thresholds are not part of v1 acceptance; k6 records the metrics
+        v1 defines no numeric k6 thresholds and no numeric pass/fail gate; k6 records throughput, p95/p99 latency, and error rate with environment details
 
 ## Open Questions
 

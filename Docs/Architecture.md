@@ -104,6 +104,10 @@
         At-least-once delivery, which means an event can be delivered more than once
         Every event has a unique persistent event ID, sent in an X-Webhook-Event-Id header, so the receiver can deduplicate
 
+    Delivery Execution
+        A worker atomically claims a delivery in PostgreSQL before sending, so concurrent workers and duplicate queue jobs cannot execute the same delivery at the same time
+        Attempt numbers are assigned from the database, not from BullMQ's job attempt counter
+
     Retry Policy
         Maximum of 5 attempts per delivery
         Exponential backoff between attempts: 1s, 2s, 4s, 8s, with jitter
@@ -116,12 +120,15 @@
         The HMAC key is the UTF-8 bytes of the complete returned signing secret, including the whsec_ prefix
 
     SSRF Protection
-        User-provided endpoint URLs must not resolve to loopback (localhost, 127.x, ::1), private ranges (10.x, 172.16.x-172.31.x, 192.168.x), or link-local addresses (169.254.x); redirects are rejected in v1
+        User-provided endpoint URLs must not resolve to loopback, private, link-local, or unspecified IPv4/IPv6 addresses; every A and AAAA record is checked
+        The worker connects to a validated IP address while preserving the original hostname for the HTTP Host header and TLS SNI, so a second DNS answer cannot redirect the request
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
 
     Signing Secrets
         Server-generated per endpoint; returned exactly once on create and once on rotation; never returned by GET, list, or normal PATCH
         Stored encrypted with AES-256-GCM using a random 12-byte IV and a 16-byte authentication tag; SECRET_ENCRYPTION_KEY must decode to exactly 32 bytes at startup
-        Master key rotation uses offline re-encryption of every stored secret and is documented in decisions.md
+        Runtime decryption is worker-only; the API encrypts on create and rotate but never decrypts
+        Master key rotation uses an offline re-encryption procedure with the API and worker stopped and is documented in decisions.md (D4a)
 
     API Keys
         User API keys authorize event ingestion, endpoint CRUD, event reads, delivery reads, delivery-attempt reads, and manual retry, restricted to the authenticated user's resources

@@ -41,7 +41,8 @@
         Store AES-256-GCM ciphertext (iv:tag:ciphertext) using SECRET_ENCRYPTION_KEY
         Encode iv, tag, and ciphertext as base64url and join them with colons
         Use a random 12-byte IV, a 16-byte authentication tag, and secret_key_version starting at 1
-        Decrypt only in the worker
+        Runtime decryption is worker-only: the API may encrypt a newly generated secret on create and rotate, but only the worker decrypts a stored secret during normal operation
+        The offline master-key rotation tool in D4a is a maintenance procedure outside the API and worker runtime and is the only other decryptor
         SECRET_ENCRYPTION_KEY is a base64-encoded 32-byte value; startup validation rejects any other decoded length
         Sign with the UTF-8 bytes of the complete returned secret, including the prefix
         v1 has no dual-secret rotation
@@ -110,7 +111,8 @@
     D11 : Result classification
         2xx is success
         408, 425, 429, 5xx, network errors, and timeouts are retryable
-        Other 4xx responses and rejected redirects are terminal failures
+        Other 4xx responses are terminal failures
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
         Retries transient failures without hammering permanent client errors
         The list lives in one classifier
 
@@ -132,19 +134,51 @@
 
     D14 : SSRF
         Validate on endpoint create/update and immediately before every delivery
-        Resolve DNS and block loopback, private, link-local, and unspecified IPv4/IPv6 addresses
-        Reject redirects (3xx is a failure) in v1
-        Removes the redirect re-check race and is safer for v1
+        Parse the URL and require an absolute http/https URL without embedded credentials or fragments (D29/D30)
+        Resolve the hostname with dns.promises.lookup(hostname, { all: true, verbatim: true }) so every A and AAAA record is returned from the system resolver; no second resolver is used
+        Normalize every returned address. Treat IPv4-mapped IPv6 (::ffff:0:0/96) and IPv4-compatible IPv6 (::/96) as their embedded IPv4 address for classification, and reject zone IDs
+        Block if any resolved address is loopback, private, link-local, or unspecified:
+            IPv4: 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, and 0.0.0.0
+            IPv6: ::1, fc00::/7, fe80::/10, and ::
+        Reject the whole endpoint if any record is blocked (fail closed); do not select a safe record from a mixed answer
+        If all records are allowed, keep the validated address list and do not resolve the hostname again for this delivery
+        Connect only to a validated address. Keep the original URL hostname as the HTTP Host header and, for HTTPS with a DNS hostname, as TLS SNI:
+            For a DNS hostname, pass a custom lookup to the HTTP client that returns the pinned validated address while hostname and servername remain the original hostname; the lookup honors Node's callback signature, including all: true, and default certificate verification then checks the certificate against that hostname
+            For an HTTPS IP-literal URL there is no DNS hostname; omit SNI and let default certificate verification check the IP SAN
+            An IPv6 literal in the Host header is bracketed, for example [2001:db8::1]:8443
+            Never disable certificate verification, and never reuse a pooled socket across resolutions; agent is false or keep-alive is off
+        Try validated addresses in resolver order within one shared 10-second deadline; a failed connection may try the next validated address, but never a re-resolved one
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
+        A blocked address at create/update returns 400 ssrf_blocked (D31); at delivery time it records an attempt with status_code null, error_code ssrf_blocked, and a terminal classification, then marks the delivery failed without retry (D27/D31)
+        DNS failure at create/update returns 400 validation_error; DNS failure at delivery time is a retryable network error (D27)
+        Removes the redirect re-check race and the DNS rebinding window because the socket never performs a second lookup
         Targets that rely on redirects must use their final URL
 
-    D15 : Queue reliability
+    D15 : Queue reliability and delivery claim
         The database is the source of truth
         Commit event and deliveries, then enqueue
         If enqueue fails, ingestion still returns 202
-        A sweeper re-enqueues pending/retrying deliveries older than 60 seconds with no active BullMQ job
+        One BullMQ job represents one delivery. Use jobId = delivery.id (a UUID with no colon) and keep that same job for every retry by moving it to delayed; a retry does not add a second job
+        Completed and failed BullMQ jobs are removed so a lost or terminal job can be re-added with the same jobId; removing a BullMQ job does not delete delivery history because the database remains the audit source
+        Delivery rows carry attempt_count, claim_token, claim_expires_at, and next_attempt_at
+        A worker claims a delivery with one atomic UPDATE that succeeds only when status is pending or retrying, attempt_count < 5, next_attempt_at is null or due, and claim_token is null or claim_expires_at has passed
+        The successful UPDATE sets claim_token to a fresh worker token and claim_expires_at to now() + 30 seconds
+        A failed claim writes no attempt and changes no delivery status. If the only reason is that next_attempt_at is still in the future, the worker moves the job to delayed until that time; otherwise it completes the BullMQ job without throwing because the delivery is owned by another worker, is terminal, or has exhausted its attempts
+        The 30-second lease is not renewed; the 10-second request timeout plus local work fits inside it. A crashed worker's lease expires and the recovered job may claim again
+        An attempt number is assigned only in the result transaction after the HTTP request, as attempt_count + 1, and is inserted with a unique (delivery_id, attempt_number) constraint
+        The result transaction locks the delivery row and verifies claim_token still matches; a mismatched token discards the result because another worker now owns the delivery
+        attempt_count increments only when the attempt row is inserted. A crash before the result transaction leaves the number unused, so a recovered run reuses it and attempt numbers stay contiguous from 1
+        State transitions: success -> success; terminal failure or a failed attempt 5 -> failed; retryable failure with attempt_count < 5 -> retrying with next_attempt_at set to now() plus the jittered delay; a claim never changes status. success and failed are terminal and are never claimable
+        Manual retry creates a new delivery row with attempt_count 0 and status pending, so it gets a fresh 1-through-5 cycle
+        The sweeper runs every 60 seconds. It selects pending/retrying deliveries with attempt_count < 5 and updated_at older than 60 seconds whose current job is missing or terminal
+        Existing BullMQ job states that suppress a sweeper enqueue are waiting, delayed, active, prioritized, and waiting-children. Completed, failed, and unknown/missing jobs do not suppress an enqueue; a terminal job record is removed before re-adding
+        A paused queue leaves its jobs in waiting, so a paused queue also suppresses duplication
+        The sweeper also skips deliveries whose claim_expires_at is still in the future, even if the job state looks stale
+        When the sweeper re-adds a job whose next_attempt_at is in the future, it adds it with that delay so the backoff is preserved
+        A duplicate job that reaches a worker either loses the atomic claim and completes without side effects or is moved back to its next_attempt_at; concurrent execution of one delivery is prevented
         Transactional outbox is deferred
         The sweeper is simple and recovers both enqueue failures and lost jobs
-        Duplicate jobs are possible; delivery is at-least-once and receivers deduplicate by event ID
+        Duplicate enqueue attempts are possible but collapse under the deterministic jobId; duplicate HTTP deliveries remain possible after a crash because delivery is at-least-once, and receivers deduplicate by event ID
 
     D25 : Delivery HTTP contract
         Workers send POST requests with Content-Type: application/json
@@ -152,22 +186,25 @@
         Events store the payload twice: JSONB payload for queries and raw_payload text for signing and delivery
         Headers are X-Webhook-Event-Id, X-Webhook-Timestamp (Unix seconds), and X-Webhook-Signature (lowercase hex)
         User-supplied delivery headers are not supported in v1
-        Redirects are not followed; a 3xx response is a terminal failure
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
+        The 10-second timeout covers DNS, TCP connect, TLS, request upload, and response body read
+        The response body is read through a hard 4,096-byte cap (D34); after the cap the remaining stream is discarded and never buffered
         Storing raw_payload preserves byte-exact signing while JSONB keeps payloads queryable
 
     D26 : Retry limits and elapsed time
         A delivery gets at most 5 total attempts: the initial attempt plus 4 retries
         Attempt numbers are 1 through 5 and are unique per delivery
         Delays between attempts are 1s, 2s, 4s, and 8s using full jitter, where each delay is random between 0 and the base delay
-        Each HTTP request times out after 10 seconds
+        Each HTTP request times out after 10 seconds; the timeout covers DNS, connect, TLS, upload, and response body read
+        Attempt numbers are assigned by the database claim in D15, never by BullMQ's attemptsMade counter
         There is no separate wall-clock failure deadline; a delivery becomes failed when attempt 5 fails or a terminal result is classified
         Worst case is about 65 seconds per delivery (5 timeouts plus the four backoff waits) before the retry budget is exhausted
         The database remains the audit source of truth; BullMQ owns the delay
 
     D27 : Retry classification for validation and SSRF failures
         Request validation failures return 400 and never create an event or delivery
-        SSRF rejection at delivery time is terminal and marks the delivery failed without retrying
-        Rejected redirects (3xx) are terminal
+        SSRF rejection at delivery time records an attempt with status_code null, error_code ssrf_blocked, and classification terminal, then marks the delivery failed without retrying
+        Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
         408, 425, 429, 5xx, network errors, and timeouts are retryable
         Other 4xx responses are terminal
         Every attempt records its classification so the delivery history explains the outcome
@@ -235,9 +272,10 @@
     D31 : SSRF rejection error
         A rejected endpoint URL returns 400 with code ssrf_blocked
         The message is generic: "Endpoint URL is not allowed"
-        details may include a category such as loopback, private, link-local, unspecified, or redirect
+        details may include a category such as loopback, private, link-local, or unspecified
+        A redirected response is not an SSRF URL rejection; redirects are handled by the delivery classification rule: they are not followed in v1, and any 3xx response is a terminal failure and is never retried
         The response never includes the resolved IP address
-        At delivery time the attempt records error_code ssrf_blocked and the delivery becomes failed without retry
+        At delivery time the attempt records status_code null, error_code ssrf_blocked, and a terminal classification, and the delivery becomes failed without retry
 
     D34 : API representations and success codes
         All timestamps are ISO 8601 UTC strings; all IDs are UUID strings
@@ -246,7 +284,7 @@
         Endpoint list, detail, and PATCH return 200; DELETE returns 204
         Event: id, type, payload, created_at; user_id is omitted
         Delivery: id, event_id, endpoint_id, status, attempt_count, created_at, updated_at
-        Attempt: id, delivery_id, attempt_number, status_code, response_body, error, classification, created_at; response_body is truncated to 4 KiB
+        Attempt: id, delivery_id, attempt_number, status_code, response_body, error, classification, created_at; response_body is capped at 4,096 bytes while reading, decoded as UTF-8 with replacement, and never buffers the full response
         API key: id, user_id, prefix, last_four, created_at; create returns 201 with the representation plus the plaintext key once; list returns 200; delete returns 204
         List responses use { "data": [...], "pagination": { "limit", "offset", "total" } }
         Manual retry returns 201 with { "delivery_id": "<uuid>" }
@@ -270,10 +308,9 @@
 
     D21 : k6
         Run k6 to record throughput, p95/p99 latency, and error rate
-        Do not set a numeric pass/fail threshold in v1 acceptance
-        Report results with the environment
-        Thresholds are deferred
-        Shows measured behavior without inventing an SLA the docs do not define
+        v1 defines no numeric k6 thresholds and no numeric pass/fail gate
+        Report the measured results with the environment details
+        This shows measured behavior without inventing an SLA the docs do not define
 
     D22 : Testing
         Use Vitest + Supertest
@@ -295,26 +332,27 @@
         WORKER_CONCURRENCY controls BullMQ worker concurrency
         Default is 5, minimum 1, maximum 50
         Invalid values cause startup validation to fail
-        One worker process is assumed in v1; horizontal scaling is allowed because BullMQ distributes jobs
+        A higher concurrency never runs the same delivery twice because every attempt must win the atomic claim in D15
+        One worker process is assumed in v1; horizontal scaling is allowed because BullMQ distributes jobs and the D15 claim is cross-process
 
     D33 : Operational deferrals
         Rate limits are deferred; v1 applies no per-key or per-IP throttling
         Alerting and monitoring are deferred; structured Pino logs are the only operational signal
         Audit logging is deferred; request and job logs cover traceability but are not an audit trail
         Docker resource limits are deferred; Compose runs without CPU or memory caps
-        Retention and numeric k6 thresholds remain deferred as recorded in section 8
+        Retention is deferred and v1 defines no numeric k6 thresholds, as recorded in section 8
         These deferrals keep v1 inside the documented scope
 
 ## 7 : Master Encryption Key Rotation
 
     D4a : SECRET_ENCRYPTION_KEY rotation
-        Rotate SECRET_ENCRYPTION_KEY through an offline re-encryption procedure
-        Stop the API and worker
-        Decrypt every endpoint secret with the old key
-        Re-encrypt it with the new key
-        Increment secret_key_version
+        Rotate SECRET_ENCRYPTION_KEY through an offline re-encryption procedure, not a runtime route
+        Stop the API and worker so no delivery or endpoint write is using the old key
+        Run a one-off operator maintenance command that decrypts every endpoint secret with the old key, re-encrypts it with the new key, and increments secret_key_version
+        The maintenance command is outside the API and worker runtime and is the only permitted non-worker decryptor
         Restart with the new key
         Verify the migrated ciphertexts before discarding the old key
+        D4 runtime worker-only decryption remains true for the API and worker; it does not apply to this offline tool
 
 ## 8 : Decisions Deliberately Deferred
 
@@ -335,8 +373,8 @@
         Reason: failed deliveries must remain reviewable
 
     Numeric load-test thresholds
-        Deferred to Post-v1
-        Reason: k6 still records metrics; no SLA is defined
+        Not defined in v1
+        Reason: k6 still records throughput, p95/p99 latency, and error rate, but no SLA or numeric pass/fail gate is defined
 
     Per-route roles and API key scopes
         Deferred to v2
@@ -360,9 +398,9 @@
 
     v1 acceptance boundary
         Data retention and automatic deletion are excluded from v1 acceptance (D20)
-        Numeric k6 thresholds are excluded from v1 acceptance (D21)
+        Numeric k6 thresholds and any numeric pass/fail gate are excluded from v1 acceptance (D21)
         k6 still records throughput, p95/p99 latency, and error rate with environment details (D21)
-        Acceptance reviews neither require a retention window nor a numeric k6 pass/fail result
+        Acceptance reviews neither require a retention window nor a numeric k6 threshold result
 
 ## 9 : Open Questions Resolution Map
 
@@ -385,7 +423,7 @@
 ## 10 : Stack Versions and Scripts
 
     D35 : Version lock
-        Runtime: Node.js 24.16.0 (LTS, Krypton) and npm 11.13.0
+        Runtime: Node.js 24.23.0 (LTS, Krypton) and npm 11.21.3
         Language: TypeScript 7.0.2
         HTTP: Express 5.3.0
         ORM: Prisma CLI 7.10.1 and @prisma/client 7.10.1
@@ -398,6 +436,9 @@
         Load tests: k6 2.4.0, run from grafana/k6:2.4.0
         Type tooling: tsx 4.23.15, @types/node 24.19.4, @types/express 5.0.6, @types/supertest 7.2.1
         Containers: Docker Engine 29.7.2 with Docker Compose 5.3.1
+        Registry verification on 2026-12-03: every npm version above resolves; the postgres:16.16-alpine, redis:7.4.12-alpine, and grafana/k6:2.4.0 tags exist; and the Docker Engine 29.7.2 and Compose 5.3.1 releases exist
+        BullMQ 6.7.12 is available and remains pinned
+        Node.js 24.23.0 is the latest Node 24 LTS patch, and npm 11.21.3 is the version bundled with it
         package.json uses exact versions with no ^ or ~ ranges; package-lock.json is committed
         Changing any pinned version requires updating this table and the lockfile in the same change
 
