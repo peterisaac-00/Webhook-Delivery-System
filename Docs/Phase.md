@@ -30,7 +30,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
 | ✅ M0.1 | Write `decisions.md` | Record identifiers, users, API keys, signing secrets, stack, auth transport, ownership, event types, delivery cardinality, retry policy, signature format, SSRF, queue reliability, deletes, pagination, errors, logging, retention, k6, and testing. | Every decision needed by M1–M6 is resolved or explicitly deferred. |
-| M0.2 | Lock stack and scripts | Node.js LTS + TypeScript, Express, Prisma, PostgreSQL 16, Redis 7, BullMQ, Zod, Pino, Vitest + Supertest, k6. List `dev`, `start`, `test`, `migrate`, and `provision` scripts. | Versions and commands are recorded in `decisions.md`. |
+| ✅ M0.2 | Lock stack and scripts | Node.js LTS + TypeScript, Express, Prisma, PostgreSQL 16, Redis 7, BullMQ, Zod, Pino, Vitest + Supertest, k6. List `dev`, `start`, `test`, `migrate`, and `provision` scripts. | Versions and commands are recorded in `decisions.md`. |
 | M0.3 | Defer non-blocking items | Keep data retention and numeric k6 thresholds out of v1 acceptance; k6 still records metrics. | Deferrals are explicit in `decisions.md`. |
 
 **Demo:** walk through `decisions.md` once.  

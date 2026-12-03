@@ -3,8 +3,8 @@
 ## 1 : Status
 
     Current status
-        M0.1 complete; approved for M1 implementation
-        Details.md open questions are resolved in D24-D34 or explicitly deferred in sections 8 and 9
+        M0.1 and M0.2 complete; M0.3 remains before M1 approval
+        Details.md open questions are resolved in D24-D37 or explicitly deferred in sections 8 and 9
 
     Purpose
         These decisions resolve the open questions that would otherwise block M1
@@ -375,3 +375,52 @@
     Audit logging                              Deferred (section 8)
     Maximum concurrency                        D32
     Docker resource limits                     Deferred (section 8)
+
+## 10 : Stack Versions and Scripts
+
+    D35 : Version lock
+        Runtime: Node.js 24.16.0 (LTS, Krypton) and npm 11.13.0
+        Language: TypeScript 7.0.2
+        HTTP: Express 5.3.0
+        ORM: Prisma CLI 7.10.1 and @prisma/client 7.10.1
+        Prisma 8.0.0-rc.39 is a release candidate; v1 uses the latest stable 7.x line
+        Database: PostgreSQL 16.16 via postgres:16.16-alpine
+        Queue: Redis 7.4.12 via redis:7.4.12-alpine, BullMQ 6.7.12, and ioredis 6.1.1
+        Validation: Zod 4.6.7
+        Logging: Pino 10.4.0 with pino-http 11.0.0
+        Tests: Vitest 5.1.2 with Supertest 7.3.2
+        Load tests: k6 2.4.0, run from grafana/k6:2.4.0
+        Type tooling: tsx 4.23.15, @types/node 24.19.4, @types/express 5.0.6, @types/supertest 7.2.1
+        Containers: Docker Engine 29.7.2 with Docker Compose 5.3.1
+        package.json uses exact versions with no ^ or ~ ranges; package-lock.json is committed
+        Changing any pinned version requires updating this table and the lockfile in the same change
+
+    D36 : Process layout
+        src/main.ts is the only application entrypoint; it starts the API, the worker, or both
+        PROCESS_ROLE selects the role: api, worker, or all
+        all is the default so local dev and a single-container deployment run both
+        Production may run the same build twice with PROCESS_ROLE=api and PROCESS_ROLE=worker
+        The worker keeps the BullMQ concurrency from D32 (WORKER_CONCURRENCY, default 5)
+        No second entrypoint or process manager is added
+
+    D37 : npm scripts
+        dev: tsx watch src/main.ts
+        build: prisma generate && tsc -p tsconfig.json
+        start: node dist/main.js
+        test: vitest run
+        migrate: prisma migrate deploy
+        migrate:dev: prisma migrate dev
+        provision: tsx src/cli/provision.ts
+        provision:prod: node dist/cli/provision.js
+        Exact commands
+            npm run dev
+            npm run build && npm start
+            npm test
+            npm run migrate
+            npm run migrate:dev -- --name <migration-name>
+            npm run provision
+            npm run build && npm run provision:prod
+        The five required scripts are dev, start, test, migrate, and provision
+        test starts no app process; integration tests connect to PostgreSQL and Redis from Compose (D22)
+        k6 is invoked directly with the Docker image in M6.2; no npm script wraps it
+        Dev dependencies include tsx, Vitest, Supertest, and the Prisma CLI; the compiled start path uses normal dependencies only
