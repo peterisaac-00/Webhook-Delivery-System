@@ -3,7 +3,7 @@
 ## 1 : Status
 
     Current status
-        M0.1 and M0.2 complete; M0.3 remains before M1 approval
+        M0.1, M0.2, and M0.3 complete; M0 ready for owner sign-off
         Details.md open questions are resolved in D24-D37 or explicitly deferred in sections 8 and 9
 
     Purpose
@@ -357,6 +357,12 @@
     Docker resource limits
         Deferred to Post-v1
         Reason: the demo runs on a single developer machine; no CPU or memory budget is defined
+
+    v1 acceptance boundary
+        Data retention and automatic deletion are excluded from v1 acceptance (D20)
+        Numeric k6 thresholds are excluded from v1 acceptance (D21)
+        k6 still records throughput, p95/p99 latency, and error rate with environment details (D21)
+        Acceptance reviews neither require a retention window nor a numeric k6 pass/fail result
 
 ## 9 : Open Questions Resolution Map
 
