@@ -3,7 +3,8 @@
 ## 1 : Status
 
     Current status
-        Proposed for M0 review
+        M0.1 complete; approved for M1 implementation
+        Details.md open questions are resolved in D24-D34 or explicitly deferred in sections 8 and 9
 
     Purpose
         These decisions resolve the open questions that would otherwise block M1
@@ -25,6 +26,7 @@
     D3 : API keys
         Format is whk_<32 random bytes, base64url>
         Store a SHA-256 hash, an 8-character prefix, and the last four characters
+        The prefix is the first 8 characters of the random part after the whk_ marker; last_four is the final 4 characters of the full key
         Return the plaintext key once
         Look up by hash
         SHA-256 is sufficient for high-entropy random keys
@@ -37,14 +39,21 @@
         Never expose it through GET, list, or normal PATCH
         Reject client-supplied secret fields on create and update
         Store AES-256-GCM ciphertext (iv:tag:ciphertext) using SECRET_ENCRYPTION_KEY
-        Use a random 12-byte IV, a 16-byte authentication tag, and secret_key_version
+        Encode iv, tag, and ciphertext as base64url and join them with colons
+        Use a random 12-byte IV, a 16-byte authentication tag, and secret_key_version starting at 1
         Decrypt only in the worker
-        Validate at startup that SECRET_ENCRYPTION_KEY decodes to exactly 32 bytes
+        SECRET_ENCRYPTION_KEY is a base64-encoded 32-byte value; startup validation rejects any other decoded length
         Sign with the UTF-8 bytes of the complete returned secret, including the prefix
         v1 has no dual-secret rotation
         Rotation immediately replaces the previous secret, so the receiver must be updated before the next delivery attempt
         Protects database dumps and backups
         Trade-off: the master key is a single env secret and its rotation requires re-encrypting every stored secret in v1
+
+    D24 : API key rotation
+        v1 has no dedicated key-rotation route
+        Rotate a key by creating a new key with POST /api/v1/api-keys and deleting the old key with DELETE /api/v1/api-keys/:id
+        Deletion takes effect immediately; requests using a deleted key return 401
+        Reuses the documented admin routes and avoids adding an undocumented endpoint
 
 ## 3 : Stack and Authentication
 
@@ -56,7 +65,8 @@
     D6 : Auth transport
         User-facing routes use Authorization: Bearer <user-key>
         API-key management uses X-Bootstrap-Key: <bootstrap-key>
-        The bootstrap key is env-only, never stored in the database, and authorizes only /api/v1/api-keys
+        The bootstrap key is env-only as BOOTSTRAP_API_KEY, a high-entropy string, never stored in the database, and authorizes only /api/v1/api-keys
+        Compare bootstrap and user key values in constant time
         User keys never authorize admin routes
         Separate headers make the role boundary explicit and prevent key-type confusion
 
@@ -136,6 +146,32 @@
         The sweeper is simple and recovers both enqueue failures and lost jobs
         Duplicate jobs are possible; delivery is at-least-once and receivers deduplicate by event ID
 
+    D25 : Delivery HTTP contract
+        Workers send POST requests with Content-Type: application/json
+        The body is the exact serialized value of the event's payload field as stored at ingestion
+        Events store the payload twice: JSONB payload for queries and raw_payload text for signing and delivery
+        Headers are X-Webhook-Event-Id, X-Webhook-Timestamp (Unix seconds), and X-Webhook-Signature (lowercase hex)
+        User-supplied delivery headers are not supported in v1
+        Redirects are not followed; a 3xx response is a terminal failure
+        Storing raw_payload preserves byte-exact signing while JSONB keeps payloads queryable
+
+    D26 : Retry limits and elapsed time
+        A delivery gets at most 5 total attempts: the initial attempt plus 4 retries
+        Attempt numbers are 1 through 5 and are unique per delivery
+        Delays between attempts are 1s, 2s, 4s, and 8s using full jitter, where each delay is random between 0 and the base delay
+        Each HTTP request times out after 10 seconds
+        There is no separate wall-clock failure deadline; a delivery becomes failed when attempt 5 fails or a terminal result is classified
+        Worst case is about 65 seconds per delivery (5 timeouts plus the four backoff waits) before the retry budget is exhausted
+        The database remains the audit source of truth; BullMQ owns the delay
+
+    D27 : Retry classification for validation and SSRF failures
+        Request validation failures return 400 and never create an event or delivery
+        SSRF rejection at delivery time is terminal and marks the delivery failed without retrying
+        Rejected redirects (3xx) are terminal
+        408, 425, 429, 5xx, network errors, and timeouts are retryable
+        Other 4xx responses are terminal
+        Every attempt records its classification so the delivery history explains the outcome
+
 ## 5 : API Behavior
 
     D16 : Delete behavior
@@ -160,10 +196,62 @@
         Use 403 when a valid credential type accesses a route it may not use
         Use 404 for missing records and resources not owned by the authenticated user
         Use 409 for conflicts
+        Use 413 for oversized request bodies
+        Use 415 for unsupported media types
         Use 500 for internal errors
+        Canonical codes: validation_error (400), unauthorized (401), forbidden (403), not_found (404), conflict (409), payload_too_large (413), unsupported_media_type (415), ssrf_blocked (400), internal_error (500)
         No stack traces in responses
         One contract for the API, tests, and Postman
         Internal details stay in logs
+
+    D28 : Ingestion API contract
+        POST /api/v1/events accepts application/json
+        Request body is { "type": string, "payload": object | array }
+        type is trimmed, 1-100 characters, free-form, and matched case-sensitively
+        payload is stored as JSONB plus raw_payload text, where raw_payload is the byte-exact serialization of the payload field
+        Client-supplied id, event_id, user_id, created_at, updated_at, and secret fields are rejected
+        Success returns 202 with { "event_id": "<uuid>", "delivery_count": <integer> }
+        No matching endpoint returns 202 with delivery_count 0
+        Fan-out and enqueue happen after the event and delivery rows commit
+
+    D29 : Payload size and input validation
+        The maximum request body for POST /api/v1/events is 1 MiB (1,048,576 bytes); larger bodies return 413
+        Requests must use Content-Type: application/json; other media types return 415
+        JSON bodies must be objects; payload must be an object or array
+        Endpoint URLs are absolute http/https URLs, at most 2048 characters, without embedded credentials or fragments
+        event_types is trimmed, de-duplicated, at most 50 entries, and each entry is 1-100 characters
+        Path IDs must be valid UUIDs; malformed IDs return 400
+        Pagination uses limit 1-100 (default 20) and offset >= 0 (default 0)
+        All request bodies are validated with Zod; unknown user-facing fields are rejected
+        Validation errors use the D18 error shape with code validation_error and a details object
+
+    D30 : Endpoint transport policy
+        Endpoint URLs must use https in v1
+        http is accepted only when ALLOW_INSECURE_HTTP=true, which defaults to false and is intended for local testing only
+        Inbound production traffic must terminate TLS at the deployment proxy; the Node process may speak HTTP inside the private network
+        Local development and tests may use plain HTTP
+        SSRF checks apply to both schemes
+
+    D31 : SSRF rejection error
+        A rejected endpoint URL returns 400 with code ssrf_blocked
+        The message is generic: "Endpoint URL is not allowed"
+        details may include a category such as loopback, private, link-local, unspecified, or redirect
+        The response never includes the resolved IP address
+        At delivery time the attempt records error_code ssrf_blocked and the delivery becomes failed without retry
+
+    D34 : API representations and success codes
+        All timestamps are ISO 8601 UTC strings; all IDs are UUID strings
+        Endpoint: id, url, is_active, event_types, created_at, updated_at; never secret, ciphertext, secret_key_version, or deleted_at
+        Endpoint create returns 201 with the endpoint representation plus the plaintext secret once; rotate-secret returns 200 with the endpoint representation plus the new plaintext secret once
+        Endpoint list, detail, and PATCH return 200; DELETE returns 204
+        Event: id, type, payload, created_at; user_id is omitted
+        Delivery: id, event_id, endpoint_id, status, attempt_count, created_at, updated_at
+        Attempt: id, delivery_id, attempt_number, status_code, response_body, error, classification, created_at; response_body is truncated to 4 KiB
+        API key: id, user_id, prefix, last_four, created_at; create returns 201 with the representation plus the plaintext key once; list returns 200; delete returns 204
+        List responses use { "data": [...], "pagination": { "limit", "offset", "total" } }
+        Manual retry returns 201 with { "delivery_id": "<uuid>" }
+        GET and PATCH return 200; POST creates return 201; ingestion returns 202; DELETE returns 204
+        Empty lists return data: [] and total: 0
 
 ## 6 : Operations and Validation
 
@@ -203,9 +291,23 @@
         Avoids locking the plan before the demo
         The Compose stack remains the deployment contract
 
+    D32 : Worker concurrency
+        WORKER_CONCURRENCY controls BullMQ worker concurrency
+        Default is 5, minimum 1, maximum 50
+        Invalid values cause startup validation to fail
+        One worker process is assumed in v1; horizontal scaling is allowed because BullMQ distributes jobs
+
+    D33 : Operational deferrals
+        Rate limits are deferred; v1 applies no per-key or per-IP throttling
+        Alerting and monitoring are deferred; structured Pino logs are the only operational signal
+        Audit logging is deferred; request and job logs cover traceability but are not an audit trail
+        Docker resource limits are deferred; Compose runs without CPU or memory caps
+        Retention and numeric k6 thresholds remain deferred as recorded in section 8
+        These deferrals keep v1 inside the documented scope
+
 ## 7 : Master Encryption Key Rotation
 
-    D4 : SECRET_ENCRYPTION_KEY
+    D4a : SECRET_ENCRYPTION_KEY rotation
         Rotate SECRET_ENCRYPTION_KEY through an offline re-encryption procedure
         Stop the API and worker
         Decrypt every endpoint secret with the old key
@@ -239,3 +341,37 @@
     Per-route roles and API key scopes
         Deferred to v2
         Reason: v1 only needs owner-scoped user keys and the bootstrap admin key
+
+    Rate limits
+        Deferred to Post-v1
+        Reason: no rate-limit policy or threshold is documented for v1
+
+    Alerting and monitoring
+        Deferred to Post-v1
+        Reason: structured logs are enough for the v1 demo and tests
+
+    Audit logging
+        Deferred to Post-v1
+        Reason: request and job logs provide traceability without a separate audit trail
+
+    Docker resource limits
+        Deferred to Post-v1
+        Reason: the demo runs on a single developer machine; no CPU or memory budget is defined
+
+## 9 : Open Questions Resolution Map
+
+    Details.md open question                   Resolution
+    Rate limits                                Deferred (section 8)
+    Payload size limits                        D29
+    Ingestion request and response schemas     D28
+    Delivery HTTP method and content type      D25
+    Maximum elapsed time before failed         D26
+    Retry behavior for validation or SSRF      D27
+    Alerting and monitoring                    Deferred (section 8)
+    TLS or HTTPS requirements                  D30
+    API key rotation                           D24
+    Exact error for a rejected endpoint URL    D31
+    Input validation rules                     D29
+    Audit logging                              Deferred (section 8)
+    Maximum concurrency                        D32
+    Docker resource limits                     Deferred (section 8)
