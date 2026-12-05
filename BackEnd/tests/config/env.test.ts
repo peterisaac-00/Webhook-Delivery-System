@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ConfigError, loadConfig } from "../../src/config/env";
 
 const VALID_SECRET_KEY = randomBytes(32).toString("base64");
+const VALID_BOOTSTRAP_KEY = "b".repeat(43);
 
 function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return {
@@ -12,6 +13,7 @@ function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
       "postgresql://webhook:webhook_dev_password@localhost:5432/webhook?schema=public",
     REDIS_URL: "redis://localhost:6379",
     SECRET_ENCRYPTION_KEY: VALID_SECRET_KEY,
+    BOOTSTRAP_API_KEY: VALID_BOOTSTRAP_KEY,
     PORT: "3000",
     ...overrides,
   };
@@ -25,6 +27,7 @@ describe("loadConfig", () => {
       "postgresql://webhook:webhook_dev_password@localhost:5432/webhook?schema=public",
     );
     expect(config.redisUrl).toBe("redis://localhost:6379");
+    expect(config.bootstrapApiKey).toBe(VALID_BOOTSTRAP_KEY);
     expect(config.port).toBe(3000);
     expect(Buffer.isBuffer(config.secretEncryptionKey)).toBe(true);
     expect(config.secretEncryptionKey).toHaveLength(32);
@@ -66,12 +69,27 @@ describe("loadConfig", () => {
     expect(config.redisUrl).toBe("redis://localhost:6379");
   });
 
-  it.each(["DATABASE_URL", "REDIS_URL", "SECRET_ENCRYPTION_KEY"] as const)(
-    "rejects a missing %s",
-    (name) => {
-      expect(() => loadConfig(validEnv({ [name]: undefined }))).toThrow(ConfigError);
-    },
-  );
+  it.each([
+    "DATABASE_URL",
+    "REDIS_URL",
+    "SECRET_ENCRYPTION_KEY",
+    "BOOTSTRAP_API_KEY",
+  ] as const)("rejects a missing %s", (name) => {
+    expect(() => loadConfig(validEnv({ [name]: undefined }))).toThrow(ConfigError);
+  });
+
+  it("rejects a bootstrap key shorter than 32 characters", () => {
+    expect(() =>
+      loadConfig(validEnv({ BOOTSTRAP_API_KEY: "too-short" })),
+    ).toThrow(ConfigError);
+  });
+
+  it("trims the bootstrap key", () => {
+    expect(
+      loadConfig(validEnv({ BOOTSTRAP_API_KEY: `  ${VALID_BOOTSTRAP_KEY}  ` }))
+        .bootstrapApiKey,
+    ).toBe(VALID_BOOTSTRAP_KEY);
+  });
 
   it("rejects a database URL with the wrong scheme", () => {
     expect(() =>

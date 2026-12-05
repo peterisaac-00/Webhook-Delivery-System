@@ -1,0 +1,36 @@
+import { Router } from "express";
+
+import type { PrismaClient } from "../generated/prisma/client.js";
+import {
+  createBootstrapAuthMiddleware,
+  createUserAuthMiddleware,
+} from "./auth.js";
+
+export interface ApiRouterOptions {
+  prisma: PrismaClient;
+  bootstrapApiKey: string;
+}
+
+/**
+ * Mounts authentication on the documented route groups before their handlers
+ * arrive in later milestones (D6/D7):
+ *   - user data routes use `Authorization: Bearer <user-key>`
+ *   - `/api/v1/api-keys` uses `X-Bootstrap-Key`
+ *
+ * Guards live here so a route added later cannot accidentally skip
+ * authentication. A request that passes authentication but has no handler yet
+ * falls through to the standard 404 response.
+ */
+export function createApiRouter(options: ApiRouterOptions): Router {
+  const router = Router();
+  const requireUserAuth = createUserAuthMiddleware(options);
+  const requireBootstrapAuth = createBootstrapAuthMiddleware(options);
+
+  router.use("/events", requireUserAuth);
+  router.use("/endpoints", requireUserAuth);
+  router.use("/deliveries", requireUserAuth);
+
+  router.use("/api-keys", requireBootstrapAuth);
+
+  return router;
+}

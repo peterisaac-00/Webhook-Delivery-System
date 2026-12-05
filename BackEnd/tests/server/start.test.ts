@@ -11,6 +11,7 @@ function testConfig(overrides: NodeJS.ProcessEnv = {}) {
     DATABASE_URL: testDatabaseUrl,
     REDIS_URL: testRedisUrl,
     SECRET_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+    BOOTSTRAP_API_KEY: "b".repeat(43),
     PORT: "0",
     ...overrides,
   });
@@ -46,6 +47,24 @@ describe("startServer", () => {
 
     await running.close();
     await expect(running.close()).resolves.toBeUndefined();
+  });
+
+  it("protects user data routes by default", async () => {
+    const running = await startServer({ config: testConfig() });
+
+    try {
+      const response = await fetch(`http://127.0.0.1:${running.port}/api/v1/events`);
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({
+        error: {
+          code: "unauthorized",
+          message: "Missing or invalid credentials",
+        },
+      });
+    } finally {
+      await running.close();
+    }
   });
 
   it("fails startup when Redis is unreachable", async () => {

@@ -8,6 +8,7 @@
 | M1 | M1.2 — Schema and migration | ✅ Done | 2026-12-05 |
 | M1 | M1.3 — Provisioning | ✅ Done | 2026-12-05 |
 | M1 | M1.4 — API skeleton | ✅ Done | 2026-12-05 |
+| M1 | M1.5 — Authentication | ✅ Done | 2026-12-05 |
 
 ---
 
@@ -278,3 +279,77 @@
 | Redis client | ioredis is pinned by D35. BullMQ uses the same Redis service but is only wired in M1.7. |
 | Worker config | `WORKER_CONCURRENCY` (D32) is validated by the worker milestone, not the API-only skeleton. |
 | Next task | M1.5 — Authentication. |
+
+---
+
+## M1.5 — Authentication
+
+*Goal:* Authenticate user data routes with user API keys, reserve the bootstrap key for `/api/v1/api-keys`, and derive ownership from the credential rather than the request body.
+
+*Done when:* A valid key passes; a missing or invalid key returns `401`.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | User auth middleware | Parses `Authorization: Bearer <user-key>`, hashes and looks up the key by `key_hash`, and attaches the derived identity | `BackEnd/src/http/auth.ts` |
+| 2 | Bootstrap auth middleware | Validates `X-Bootstrap-Key` in constant time and reserves it for the admin route group | `BackEnd/src/http/auth.ts` |
+| 3 | Credential boundary | Returns `403` when a valid credential type is used on the wrong route (D18): bootstrap on user data routes, user key on admin routes | `BackEnd/src/http/auth.ts` |
+| 4 | Auth context | Adds `request.auth = { userId, apiKeyId }`; route handlers must use it instead of a client-supplied `user_id` (D7) | `BackEnd/src/http/auth.ts` |
+| 5 | Route-group guards | Applies user auth to `/events`, `/endpoints`, and `/deliveries`, and bootstrap auth to `/api-keys` before handlers exist | `BackEnd/src/http/router.ts` |
+| 6 | App wiring | Mounts the authenticated `/api/v1` router under the existing 404/error handlers | `BackEnd/src/http/app.ts`, `BackEnd/src/server.ts` |
+| 7 | Startup config | Requires `BOOTSTRAP_API_KEY` (minimum 32 characters) alongside the existing validated settings | `BackEnd/src/config/env.ts` |
+| 8 | Auth tests | Valid identity, valid pass-through, missing/unknown/malformed/deleted keys, wrong credential type, and bootstrap acceptance | `BackEnd/tests/http/auth.test.ts` |
+| 9 | Existing test updates | Config and startup fixtures now supply `BOOTSTRAP_API_KEY`; startup asserts protected routes return `401` with no credential | `BackEnd/tests/config/env.test.ts`, `BackEnd/tests/server/start.test.ts` |
+
+### Authentication rules
+
+| Request | Route group | Result |
+|---------|-------------|--------|
+| Valid `Authorization: Bearer whk_...` | `/events`, `/endpoints`, `/deliveries` | Pass; `request.auth` contains `userId` and `apiKeyId` |
+| Missing, malformed, unknown, or deleted user key | User data routes | `401 unauthorized` |
+| Bootstrap key in `Authorization` | User data routes | `403 forbidden` |
+| Valid `X-Bootstrap-Key` | `/api/v1/api-keys` | Pass |
+| Missing or wrong bootstrap key | `/api/v1/api-keys` | `401 unauthorized` |
+| Valid user key in either header | `/api/v1/api-keys` | `403 forbidden` |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Valid key passes and identifies its owner | Requested a probe route through the user middleware with a provisioned key | ✅ `200` with the stored `userId` and `apiKeyId` |
+| Valid key reaches user data route groups | Requested `/api/v1/events` with a provisioned key | ✅ `404` after auth (handlers arrive in M1.6/M1.7) |
+| Missing key returns `401` | Requested `/api/v1/endpoints` without credentials | ✅ `401 unauthorized` |
+| Invalid key returns `401` | Tested an unknown `whk_` key, non-Bearer schemes, and a tokenless Bearer header | ✅ All `401 unauthorized` |
+| Deleted key stops working immediately | Deleted the key row, then reused the plaintext key | ✅ `401 unauthorized` (D24) |
+| Bootstrap key is reserved for admin routes | Used the bootstrap key on `/api/v1/events` | ✅ `403 forbidden` |
+| User keys never authorize admin routes | Used a valid user key in `X-Bootstrap-Key` and in `Authorization` on `/api/v1/api-keys` | ✅ Both `403 forbidden` |
+| Valid bootstrap key passes | Requested `/api/v1/api-keys` with the configured key | ✅ `404` after auth (handler arrives in M4.4) |
+| Missing or wrong bootstrap key returns `401` | Tested no header and a different 43-character value | ✅ `401 unauthorized` |
+| Startup rejects missing/short bootstrap keys | Config tests omit the value and use `too-short` | ✅ `ConfigError` |
+| No plaintext key is persisted | Auth lookup uses `SHA-256` hashes; tests provision keys through the existing service | ✅ No schema or storage change |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 9 files, 78 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start in development | `npm run dev` |
+| Build and start | `npm run build && npm start` |
+| Provision a user and key | `npm run provision -- --email owner@example.com` |
+| Run tests | `npm test` |
+| Generate a bootstrap key | `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Fail-fast bootstrap key | `BOOTSTRAP_API_KEY` is now part of startup config, not only the provisioning CLI. The API refuses to start with a missing or short key because the admin route group cannot be authenticated safely without it. |
+| Route guards before handlers | User and admin guards are mounted on the documented route groups now. Requests that pass authentication but have no handler yet fall through to the normal D18 `404`, which is expected until M1.6, M1.7, and M4.4 land. |
+| Credential separation | `Authorization` and `X-Bootstrap-Key` stay distinct (D6). A valid credential presented on the wrong route gets `403`, while a missing or invalid credential of any kind gets `401`. |
+| Ownership | `request.auth.userId` comes from the key's `user_id` in PostgreSQL. No auth path reads an owner from the request body (D7). |
+| Key lookup | Only the SHA-256 hash is queried, using the existing unique `key_hash` index. The stored prefix and last four are identification metadata, not credentials. |
+| Deleted keys | API-key rows are hard-deleted (D16/D24), so the next request using the old key immediately returns `401`. |
+| Scope | No endpoint, event, delivery, or API-key handlers were added; those belong to M1.6, M1.7, M2, and M4. |
+| Next task | M1.6 — Create endpoint. |

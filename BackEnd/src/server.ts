@@ -96,7 +96,12 @@ export async function startServer(
     await redis.connect();
     await redis.ping();
 
-    const app = createApp();
+    const app = createApp({
+      api: {
+        prisma,
+        bootstrapApiKey: options.config.bootstrapApiKey,
+      },
+    });
     const server = await listen(app, options.config.port);
 
     let closed = false;

@@ -1,13 +1,16 @@
 import express, { type Express, type Router } from "express";
 
 import { errorHandler, notFoundHandler } from "./errors.js";
+import { createApiRouter, type ApiRouterOptions } from "./router.js";
 
 /** D29: request bodies are capped at 1 MiB. */
 export const MAX_REQUEST_BODY_BYTES = 1_048_576;
 
 export interface CreateAppOptions {
-  /** Routes mounted before the 404 and error handlers. */
+  /** Additional routes mounted before the API router, used by tests. */
   routes?: Router;
+  /** Dependencies for the authenticated `/api/v1` route groups. */
+  api?: ApiRouterOptions;
 }
 
 /**
@@ -22,6 +25,10 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   if (options.routes !== undefined) {
     app.use(options.routes);
+  }
+
+  if (options.api !== undefined) {
+    app.use("/api/v1", createApiRouter(options.api));
   }
 
   app.use(notFoundHandler);

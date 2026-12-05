@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { BOOTSTRAP_API_KEY_MIN_LENGTH } from "../auth/bootstrap-key.js";
+
 /**
  * Startup configuration. Every value is validated before the process opens a
  * database connection or binds a port, so a bad deployment fails immediately
@@ -10,6 +12,8 @@ export interface AppConfig {
   redisUrl: string;
   /** AES-256-GCM master key decoded from `SECRET_ENCRYPTION_KEY` (D4). */
   secretEncryptionKey: Buffer;
+  /** Env-only admin key for `/api/v1/api-keys` (D6). Never persisted. */
+  bootstrapApiKey: string;
   port: number;
 }
 
@@ -84,6 +88,12 @@ const envSchema = z.object({
   DATABASE_URL: urlSchema(["postgres:", "postgresql:"]),
   REDIS_URL: urlSchema(["redis:", "rediss:"]),
   SECRET_ENCRYPTION_KEY: secretEncryptionKeySchema(),
+  BOOTSTRAP_API_KEY: z
+    .string()
+    .trim()
+    .min(BOOTSTRAP_API_KEY_MIN_LENGTH, {
+      message: `must be a high-entropy string of at least ${BOOTSTRAP_API_KEY_MIN_LENGTH} characters`,
+    }),
   // 0 asks the OS for an ephemeral port, which keeps integration tests from
   // colliding with a running development server. An empty value means "use the
   // default" instead of coercing to 0.
@@ -127,6 +137,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     databaseUrl: parsed.data.DATABASE_URL,
     redisUrl: parsed.data.REDIS_URL,
     secretEncryptionKey: Buffer.from(parsed.data.SECRET_ENCRYPTION_KEY, "base64"),
+    bootstrapApiKey: parsed.data.BOOTSTRAP_API_KEY,
     port: parsed.data.PORT,
   };
 }
