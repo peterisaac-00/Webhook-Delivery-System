@@ -1,0 +1,13 @@
+node_modules/
+
+# Local environment overrides; commit only .env.example.
+.env
+
+# Prisma Client is generated from prisma/schema.prisma.
+/src/generated/prisma/
+
+# Build output.
+/dist/
+
+# Test coverage.
+/coverage/

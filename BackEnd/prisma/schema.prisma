@@ -1,0 +1,118 @@
+// Prisma schema for the Webhook Delivery System.
+// Decisions: Docs/decisions.md (D1-D4, D8-D16, D29-D34).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String   @unique @db.VarChar(320)
+  name      String?  @db.VarChar(200)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  apiKeys   ApiKey[]
+  endpoints Endpoint[]
+  events    Event[]
+
+  @@map("users")
+}
+
+model ApiKey {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  keyHash   String   @unique @map("key_hash") @db.Char(64)
+  prefix    String   @db.VarChar(8)
+  lastFour  String   @map("last_four") @db.VarChar(4)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([userId])
+  @@map("api_keys")
+}
+
+model Endpoint {
+  id                      String    @id @default(uuid()) @db.Uuid
+  userId                  String    @map("user_id") @db.Uuid
+  url                     String    @db.VarChar(2048)
+  isActive                Boolean   @default(true) @map("is_active")
+  eventTypes              String[]  @default([]) @map("event_types")
+  signingSecretCiphertext String    @map("signing_secret_ciphertext") @db.Text
+  secretKeyVersion        Int       @default(1) @map("secret_key_version")
+  deletedAt               DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt               DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt               DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  deliveries Delivery[]
+
+  @@index([userId, isActive])
+  @@index([deletedAt])
+  @@index([eventTypes], type: Gin)
+  @@map("endpoints")
+}
+
+model Event {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  type       String   @db.VarChar(100)
+  payload    Json     @db.JsonB
+  rawPayload String   @map("raw_payload") @db.Text
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  deliveries Delivery[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, type])
+  @@map("events")
+}
+
+model Delivery {
+  id             String    @id @default(uuid()) @db.Uuid
+  eventId        String    @map("event_id") @db.Uuid
+  endpointId     String    @map("endpoint_id") @db.Uuid
+  status         String    @default("pending") @db.VarChar(20)
+  attemptCount   Int       @default(0) @map("attempt_count")
+  claimToken     String?   @map("claim_token") @db.VarChar(64)
+  claimExpiresAt DateTime? @map("claim_expires_at") @db.Timestamptz(3)
+  nextAttemptAt  DateTime? @map("next_attempt_at") @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  event    Event             @relation(fields: [eventId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  endpoint Endpoint          @relation(fields: [endpointId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  attempts DeliveryAttempt[]
+
+  @@index([eventId])
+  @@index([endpointId])
+  @@index([status, updatedAt])
+  @@index([nextAttemptAt])
+  @@index([status, nextAttemptAt])
+  @@map("deliveries")
+}
+
+model DeliveryAttempt {
+  id             String   @id @default(uuid()) @db.Uuid
+  deliveryId     String   @map("delivery_id") @db.Uuid
+  attemptNumber  Int      @map("attempt_number")
+  statusCode     Int?     @map("status_code")
+  responseBody   String?  @map("response_body") @db.Text
+  error          String?  @db.Text
+  errorCode      String?  @map("error_code") @db.VarChar(64)
+  classification String   @db.VarChar(20)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  delivery Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([deliveryId, attemptNumber])
+  @@index([deliveryId, createdAt(sort: Desc)])
+  @@map("delivery_attempts")
+}
