@@ -43,7 +43,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
-| M1.1 | Local infrastructure | Add PostgreSQL 16 and Redis 7 to Docker Compose with named volumes, healthchecks, and an example env file. | Both services start healthy from a fresh checkout. |
+| ✅ M1.1 | Local infrastructure | Add PostgreSQL 16 and Redis 7 to Docker Compose with named volumes, healthchecks, and an example env file. | Both services start healthy from a fresh checkout. |
 | M1.2 | Schema and migration | Prisma models for users, API keys, endpoints, events, deliveries, and attempts. Include UUIDs, foreign keys, status check, JSONB payload, `event_types String[]`, encrypted signing secret fields, `secret_key_version`, soft-deleted endpoints, unique attempt numbers, delivery claim columns (`attempt_count`, `claim_token`, `claim_expires_at`, `next_attempt_at`), and core indexes. | A clean database migrates; relation and constraint tests pass. |
 | M1.3 | Provisioning | CLI creates a user and first API key, prints the key once, and stores only the approved hash. Configure the bootstrap admin key from env. | A fresh database yields a usable ingestion key and admin key. |
 | M1.4 | API skeleton | Express app with config validation, including `SECRET_ENCRYPTION_KEY` decoding to exactly 32 bytes, Prisma client, Zod validation, and one error handler. | App starts, connects to PostgreSQL and Redis, and rejects bad config. |
