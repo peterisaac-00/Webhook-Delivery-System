@@ -7,6 +7,7 @@
 | M1 | M1.1 — Local infrastructure | ✅ Done | 2026-12-05 |
 | M1 | M1.2 — Schema and migration | ✅ Done | 2026-12-05 |
 | M1 | M1.3 — Provisioning | ✅ Done | 2026-12-05 |
+| M1 | M1.4 — API skeleton | ✅ Done | 2026-12-05 |
 
 ---
 
@@ -211,3 +212,69 @@
 | Test isolation | The suite previously wrote to `public` because of the adapter behavior above. After the fix, `webhook_test` is the only schema touched by tests. |
 | Scope | No HTTP routes, authentication middleware, or worker code was added; those belong to M1.4–M1.8. |
 | Next task | M1.4 — API skeleton. |
+
+---
+
+## M1.4 — API skeleton
+
+*Goal:* An Express app with validated configuration, a Prisma client, Zod-backed error handling, and startup checks for PostgreSQL and Redis.
+
+*Done when:* App starts, connects to PostgreSQL and Redis, and rejects bad config.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Configuration loader | Zod-validated `DATABASE_URL`, `REDIS_URL`, `SECRET_ENCRYPTION_KEY`, and `PORT` with a clean `ConfigError` that lists every problem and never echoes secret values | `BackEnd/src/config/env.ts` |
+| 2 | Secret key decoding | `SECRET_ENCRYPTION_KEY` must be standard base64 and decode to exactly 32 bytes; the loader returns the decoded `Buffer` | `BackEnd/src/config/env.ts` |
+| 3 | Express app factory | Application construction without listening, `x-powered-by` disabled, JSON body parsing capped at 1 MiB, optional router mount point | `BackEnd/src/http/app.ts` |
+| 4 | Error contract | One error-handling middleware plus a JSON 404 handler; maps `AppError`, `ZodError`, malformed JSON, oversized bodies, and unsupported charsets to the D18 shape | `BackEnd/src/http/errors.ts` |
+| 5 | Redis client | ioredis client with `lazyConnect` so startup is explicit and testable | `BackEnd/src/redis/client.ts` |
+| 6 | Startup orchestrator | Pings PostgreSQL with `SELECT 1`, connects and pings Redis, then binds the HTTP port; closes all resources if startup fails | `BackEnd/src/server.ts` |
+| 7 | Single entrypoint | Loads `.env`, validates config, starts the API, prints a startup line, and exits `1` on invalid config or failed startup | `BackEnd/src/main.ts` |
+| 8 | Environment example | Documents `REDIS_URL`, `PORT`, and `SECRET_ENCRYPTION_KEY` with a generation command | `BackEnd/.env.example` |
+| 9 | Pinned dependencies | Express 5.3.0, Zod 4.6.7, ioredis 6.1.1, plus Supertest 7.3.2 and its types for API tests | `BackEnd/package.json`, `BackEnd/package-lock.json` |
+| 10 | Tests | Config validation, secret-key decoding, error mapping, 404 shape, body limits, real PostgreSQL/Redis startup, and unreachable-Redis failure | `BackEnd/tests/config/`, `BackEnd/tests/http/`, `BackEnd/tests/server/` |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Valid config is accepted | Loaded a full environment; parsed database URL, Redis URL, port, and a 32-byte key | ✅ Passed |
+| `SECRET_ENCRYPTION_KEY` decodes to exactly 32 bytes | Compared the decoded `Buffer` with `Buffer.from(value, "base64")` and checked length | ✅ 32 bytes |
+| Wrong secret-key lengths are rejected | Tested 31-byte and 33-byte keys | ✅ `ConfigError` |
+| Non-base64 and empty secret keys are rejected | Tested malformed base64 and an empty value | ✅ `ConfigError` |
+| Missing required settings are rejected | Tested missing `DATABASE_URL`, `REDIS_URL`, and `SECRET_ENCRYPTION_KEY` individually | ✅ `ConfigError` |
+| Invalid URLs and ports are rejected | Tested wrong schemes, relative URLs, non-numeric ports, and port `70000`/`-1` | ✅ `ConfigError` |
+| Bad config stops the process | Started the compiled app with `SECRET_ENCRYPTION_KEY=too-short` | ✅ Exit code `1`, no server started |
+| App starts with real dependencies | `npm run build` then started `dist/main.js` against Compose PostgreSQL and Redis | ✅ `listening on port 3100 (PostgreSQL and Redis connected)` |
+| App serves HTTP | Requested `GET /api/v1/unknown` on the running process | ✅ `404` with `not_found` JSON |
+| Error handler matches D18 | Tested `AppError`, `ZodError`, malformed JSON, and a 1 MiB+ body | ✅ `409`, `400`, `400`, `413` with the documented shape |
+| Startup fails when Redis is unreachable | Pointed `REDIS_URL` at `127.0.0.1:1` | ✅ Startup rejected; process did not listen |
+| No stack traces in responses | Unknown errors map to `internal_error` with a generic message | ✅ Passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 8 files, 63 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start in development | `npm run dev` |
+| Build and start | `npm run build && npm start` |
+| Run tests | `npm test` |
+| Generate a master key | `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"` |
+| Generate a Redis URL | `redis://localhost:6379` (matches the Compose stack) |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| New environment names | `REDIS_URL` and `PORT` are implementation names added for startup wiring; they were not enumerated in `decisions.md`. `PORT=0` asks the OS for an ephemeral port and is used by integration tests. |
+| Secret format | The master key is standard base64, not base64url (D4). A strict shape check runs before decoding because `Buffer.from(..., "base64")` silently ignores invalid characters. |
+| Startup ordering | The API binds its port only after both dependency checks pass. A failed Redis connection aborts startup and closes the Prisma client. |
+| Error handler | Internal error messages and stack traces are never returned. Structured logging and request IDs arrive in M5.1; a 500 currently has no log line. |
+| Body parsing | The 1 MiB JSON limit is applied globally in the skeleton. The per-route `415 unsupported_media_type` behavior for ingestion is part of M1.7. |
+| Process layout | `src/main.ts` is the only entrypoint. `PROCESS_ROLE` and the worker branch are wired when the worker arrives in M1.8; this milestone starts the API only. |
+| Redis client | ioredis is pinned by D35. BullMQ uses the same Redis service but is only wired in M1.7. |
+| Worker config | `WORKER_CONCURRENCY` (D32) is validated by the worker milestone, not the API-only skeleton. |
+| Next task | M1.5 — Authentication. |

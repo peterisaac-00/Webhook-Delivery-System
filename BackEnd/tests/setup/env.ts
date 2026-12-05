@@ -12,6 +12,9 @@ const DEFAULT_TEST_DATABASE_URL =
 export const testDatabaseUrl =
   process.env["TEST_DATABASE_URL"] ?? DEFAULT_TEST_DATABASE_URL;
 
+export const testRedisUrl =
+  process.env["REDIS_URL"] ?? "redis://localhost:6379";
+
 const parsedTestUrl = new URL(testDatabaseUrl);
 parsedTestUrl.searchParams.set("schema", "public");
 

@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config";
-import { testDatabaseUrl } from "./tests/setup/env.ts";
+import { testDatabaseUrl, testRedisUrl } from "./tests/setup/env.ts";
 
 export default defineConfig({
   test: {
@@ -14,6 +14,7 @@ export default defineConfig({
     env: {
       DATABASE_URL: testDatabaseUrl,
       TEST_DATABASE_URL: testDatabaseUrl,
+      REDIS_URL: testRedisUrl,
     },
   },
 });

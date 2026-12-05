@@ -1,0 +1,132 @@
+import type { Server } from "node:http";
+
+import type { Express } from "express";
+import type { Redis } from "ioredis";
+
+import type { AppConfig } from "./config/env.js";
+import { createPrismaClient } from "./db/client.js";
+import type { PrismaClient } from "./generated/prisma/client.js";
+import { createApp } from "./http/app.js";
+import { createRedisClient } from "./redis/client.js";
+
+export interface StartServerOptions {
+  config: AppConfig;
+}
+
+export interface RunningServer {
+  app: Express;
+  server: Server;
+  prisma: PrismaClient;
+  redis: Redis;
+  /** Actual bound port; differs from config when `PORT=0`. */
+  port: number;
+  close(): Promise<void>;
+}
+
+function listen(app: Express, port: number): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port);
+
+    const onError = (error: Error) => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+
+    const onListening = () => {
+      server.off("error", onError);
+      resolve(server);
+    };
+
+    server.once("error", onError);
+    server.once("listening", onListening);
+  });
+}
+
+function closeServer(server: Server): Promise<void> {
+  if (!server.listening) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve, reject) => {
+    server.close((error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function closeRedis(redis: Redis): Promise<void> {
+  if (redis.status === "end") {
+    return;
+  }
+
+  try {
+    await redis.quit();
+  } catch {
+    redis.disconnect();
+  }
+}
+
+function boundPort(server: Server): number {
+  const address = server.address();
+
+  if (typeof address !== "object" || address === null) {
+    throw new Error("HTTP server did not expose a TCP address");
+  }
+
+  return address.port;
+}
+
+/**
+ * Validates the runtime dependencies, then starts the HTTP server. A failed
+ * PostgreSQL ping or Redis ping aborts startup so the process never reports
+ * healthy while a dependency is unreachable.
+ */
+export async function startServer(
+  options: StartServerOptions,
+): Promise<RunningServer> {
+  const prisma = createPrismaClient(options.config.databaseUrl);
+  const redis = createRedisClient(options.config.redisUrl);
+
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    await redis.connect();
+    await redis.ping();
+
+    const app = createApp();
+    const server = await listen(app, options.config.port);
+
+    let closed = false;
+
+    return {
+      app,
+      server,
+      prisma,
+      redis,
+      port: boundPort(server),
+      async close() {
+        if (closed) {
+          return;
+        }
+        closed = true;
+
+        try {
+          await closeServer(server);
+        } finally {
+          try {
+            await closeRedis(redis);
+          } finally {
+            await prisma.$disconnect();
+          }
+        }
+      },
+    };
+  } catch (error) {
+    await closeRedis(redis);
+    await prisma.$disconnect().catch(() => undefined);
+    throw error;
+  }
+}
