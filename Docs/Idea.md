@@ -5,7 +5,7 @@
     Ingestion API   -- The address that receives events into the system (POST /api/v1/events)
     Event           -- A single occurrence received by the system and delivered to endpoints
     Delivery        -- The process of sending one event to one endpoint
-    Attempt         -- A single HTTP request made during a delivery
+    Attempt         -- A single delivery execution; it normally makes one HTTP request, and a delivery-time validation failure records the attempt without an HTTP request
 
 The idea behind the Webhook Delivery System project:
 It's an HTTP request system that sends a request when a specific order arrives. For example, if an online store has one system,

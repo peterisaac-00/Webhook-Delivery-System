@@ -293,7 +293,7 @@
         Every A and AAAA record is checked; any blocked record rejects the URL
         The worker connects to a validated IP address while keeping the original hostname for the HTTP Host header and TLS SNI
         Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
-        A rejected URL returns 400 with code ssrf_blocked (D31)
+        A rejected URL returns 400 with code ssrf_blocked (D31); a delivery-time blocked address records an attempt with status_code null and error_code ssrf_blocked, then marks the delivery failed without retry
 
     Duplicate Delivery
         At-least-once delivery means duplicates are possible
@@ -399,7 +399,7 @@
         A failed delivery is retried up to 5 attempts
         Backoff waits are 1s, 2s, 4s, and 8s with jitter
         Each request has a 10-second timeout covering DNS, connect, TLS, upload, and response body read
-        Concurrent workers never execute the same delivery at the same time, and attempt numbers are unique per delivery
+        Concurrent workers do not execute the same delivery at the same time while a claim is live, and attempt numbers are unique per delivery; a crashed worker can still cause an at-least-once duplicate after lease expiry
         A delivery that exhausts retries has failed status
         The failed status is the Dead Letter Queue and no separate table is used
         POST /api/v1/deliveries/:id/retry manually resends a delivery

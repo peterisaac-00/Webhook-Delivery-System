@@ -145,9 +145,10 @@
         Connect only to a validated address. Keep the original URL hostname as the HTTP Host header and, for HTTPS with a DNS hostname, as TLS SNI:
             For a DNS hostname, pass a custom lookup to the HTTP client that returns the pinned validated address while hostname and servername remain the original hostname; the lookup honors Node's callback signature, including all: true, and default certificate verification then checks the certificate against that hostname
             For an HTTPS IP-literal URL there is no DNS hostname; omit SNI and let default certificate verification check the IP SAN
-            An IPv6 literal in the Host header is bracketed, for example [2001:db8::1]:8443
+            When the URL host is an IPv6 literal, the Host header brackets it, for example [2001:db8::1]:8443
             Never disable certificate verification, and never reuse a pooled socket across resolutions; agent is false or keep-alive is off
-        Try validated addresses in resolver order within one shared 10-second deadline; a failed connection may try the next validated address, but never a re-resolved one
+        The delivery-time 10-second deadline starts before DNS validation and bounds it; a resolver that does not return in time is a retryable network error
+        Try the validated addresses within that shared 10-second deadline, using a bounded per-address connect timeout or Node autoSelectFamily so one unreachable address does not starve the rest; a failed connection may try another validated address, but never a re-resolved one
         Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
         A blocked address at create/update returns 400 ssrf_blocked (D31); at delivery time it records an attempt with status_code null, error_code ssrf_blocked, and a terminal classification, then marks the delivery failed without retry (D27/D31)
         DNS failure at create/update returns 400 validation_error; DNS failure at delivery time is a retryable network error (D27)
@@ -162,20 +163,22 @@
         Completed and failed BullMQ jobs are removed so a lost or terminal job can be re-added with the same jobId; removing a BullMQ job does not delete delivery history because the database remains the audit source
         Delivery rows carry attempt_count, claim_token, claim_expires_at, and next_attempt_at
         A worker claims a delivery with one atomic UPDATE that succeeds only when status is pending or retrying, attempt_count < 5, next_attempt_at is null or due, and claim_token is null or claim_expires_at has passed
-        The successful UPDATE sets claim_token to a fresh worker token and claim_expires_at to now() + 30 seconds
+        The successful UPDATE sets claim_token to a fresh worker token, claim_expires_at to now() + 30 seconds, and updated_at to now()
         A failed claim writes no attempt and changes no delivery status. If the only reason is that next_attempt_at is still in the future, the worker moves the job to delayed until that time; otherwise it completes the BullMQ job without throwing because the delivery is owned by another worker, is terminal, or has exhausted its attempts
         The 30-second lease is not renewed; the 10-second request timeout plus local work fits inside it. A crashed worker's lease expires and the recovered job may claim again
         An attempt number is assigned only in the result transaction after the HTTP request, as attempt_count + 1, and is inserted with a unique (delivery_id, attempt_number) constraint
         The result transaction locks the delivery row and verifies claim_token still matches; a mismatched token discards the result because another worker now owns the delivery
+        The same commit clears claim_token and claim_expires_at, inserts the attempt, updates attempt_count, status, and updated_at, and sets next_attempt_at when a retry follows
+        The result transaction commits before the worker moves the job to delayed or completes it; a crash between the two is recovered by the sweeper from the committed next_attempt_at
         attempt_count increments only when the attempt row is inserted. A crash before the result transaction leaves the number unused, so a recovered run reuses it and attempt numbers stay contiguous from 1
-        State transitions: success -> success; terminal failure or a failed attempt 5 -> failed; retryable failure with attempt_count < 5 -> retrying with next_attempt_at set to now() plus the jittered delay; a claim never changes status. success and failed are terminal and are never claimable
+        State transitions: an attempt that succeeds sets status success; a terminal result or a failed attempt 5 sets status failed; a retryable failure with attempt_count < 5 sets status retrying and next_attempt_at to now() plus the jittered delay; claiming never changes status. success and failed are terminal and are never claimable
         Manual retry creates a new delivery row with attempt_count 0 and status pending, so it gets a fresh 1-through-5 cycle
         The sweeper runs every 60 seconds. It selects pending/retrying deliveries with attempt_count < 5 and updated_at older than 60 seconds whose current job is missing or terminal
-        Existing BullMQ job states that suppress a sweeper enqueue are waiting, delayed, active, prioritized, and waiting-children. Completed, failed, and unknown/missing jobs do not suppress an enqueue; a terminal job record is removed before re-adding
+        Existing BullMQ job states that suppress a sweeper enqueue are waiting, delayed, active, prioritized, and waiting-children. Any other state, including completed, failed, or unknown/missing, does not suppress an enqueue; a terminal job record is removed before re-adding
         A paused queue leaves its jobs in waiting, so a paused queue also suppresses duplication
         The sweeper also skips deliveries whose claim_expires_at is still in the future, even if the job state looks stale
         When the sweeper re-adds a job whose next_attempt_at is in the future, it adds it with that delay so the backoff is preserved
-        A duplicate job that reaches a worker either loses the atomic claim and completes without side effects or is moved back to its next_attempt_at; concurrent execution of one delivery is prevented
+        A duplicate job that reaches a worker either loses the atomic claim and completes without side effects or is moved back to its next_attempt_at; concurrent execution of one delivery is prevented while a claim is live, and a crashed worker can still cause an at-least-once duplicate after its lease expires
         Transactional outbox is deferred
         The sweeper is simple and recovers both enqueue failures and lost jobs
         Duplicate enqueue attempts are possible but collapse under the deterministic jobId; duplicate HTTP deliveries remain possible after a crash because delivery is at-least-once, and receivers deduplicate by event ID
@@ -273,7 +276,7 @@
         A rejected endpoint URL returns 400 with code ssrf_blocked
         The message is generic: "Endpoint URL is not allowed"
         details may include a category such as loopback, private, link-local, or unspecified
-        A redirected response is not an SSRF URL rejection; redirects are handled by the delivery classification rule: they are not followed in v1, and any 3xx response is a terminal failure and is never retried
+        A redirected response is not an SSRF URL rejection; redirects are handled by the delivery classification rule. Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried
         The response never includes the resolved IP address
         At delivery time the attempt records status_code null, error_code ssrf_blocked, and a terminal classification, and the delivery becomes failed without retry
 
@@ -332,7 +335,7 @@
         WORKER_CONCURRENCY controls BullMQ worker concurrency
         Default is 5, minimum 1, maximum 50
         Invalid values cause startup validation to fail
-        A higher concurrency never runs the same delivery twice because every attempt must win the atomic claim in D15
+        A higher concurrency does not run the same delivery twice concurrently because every attempt must win the atomic claim in D15; a crashed worker can still cause an at-least-once duplicate after its lease expires
         One worker process is assumed in v1; horizontal scaling is allowed because BullMQ distributes jobs and the D15 claim is cross-process
 
     D33 : Operational deferrals
@@ -427,7 +430,7 @@
         Language: TypeScript 7.0.2
         HTTP: Express 5.3.0
         ORM: Prisma CLI 7.10.1 and @prisma/client 7.10.1
-        Prisma 8.0.0-rc.39 is a release candidate; v1 uses the latest stable 7.x line
+        Prisma 8.x is still a release candidate; v1 uses the latest stable 7.x line (7.10.1)
         Database: PostgreSQL 16.16 via postgres:16.16-alpine
         Queue: Redis 7.4.12 via redis:7.4.12-alpine, BullMQ 6.7.12, and ioredis 6.1.1
         Validation: Zod 4.6.7
@@ -436,9 +439,10 @@
         Load tests: k6 2.4.0, run from grafana/k6:2.4.0
         Type tooling: tsx 4.23.15, @types/node 24.19.4, @types/express 5.0.6, @types/supertest 7.2.1
         Containers: Docker Engine 29.7.2 with Docker Compose 5.3.1
-        Registry verification on 2026-12-03: every npm version above resolves; the postgres:16.16-alpine, redis:7.4.12-alpine, and grafana/k6:2.4.0 tags exist; and the Docker Engine 29.7.2 and Compose 5.3.1 releases exist
+        Registry verification on 2026-12-05: every npm version above resolves; the postgres:16.16-alpine, redis:7.4.12-alpine, and grafana/k6:2.4.0 tags exist; and the Docker Engine 29.7.2 and Compose 5.3.1 releases exist
         BullMQ 6.7.12 is available and remains pinned
         Node.js 24.23.0 is the latest Node 24 LTS patch, and npm 11.21.3 is the version bundled with it
+        The Node major remains 24 (Krypton); moving to the Node 26 LTS major is a stack change and is not part of this patch update
         package.json uses exact versions with no ^ or ~ ranges; package-lock.json is committed
         Changing any pinned version requires updating this table and the lockfile in the same change
 

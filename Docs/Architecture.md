@@ -105,7 +105,7 @@
         Every event has a unique persistent event ID, sent in an X-Webhook-Event-Id header, so the receiver can deduplicate
 
     Delivery Execution
-        A worker atomically claims a delivery in PostgreSQL before sending, so concurrent workers and duplicate queue jobs cannot execute the same delivery at the same time
+        A worker atomically claims a delivery in PostgreSQL before sending, so concurrent workers and duplicate queue jobs are serialized by the claim
         Attempt numbers are assigned from the database, not from BullMQ's job attempt counter
 
     Retry Policy
