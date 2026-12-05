@@ -14,6 +14,8 @@ export interface AppConfig {
   secretEncryptionKey: Buffer;
   /** Env-only admin key for `/api/v1/api-keys` (D6). Never persisted. */
   bootstrapApiKey: string;
+  /** D30: plain http endpoint URLs are accepted only when enabled locally. */
+  allowInsecureHttp: boolean;
   port: number;
 }
 
@@ -94,6 +96,21 @@ const envSchema = z.object({
     .min(BOOTSTRAP_API_KEY_MIN_LENGTH, {
       message: `must be a high-entropy string of at least ${BOOTSTRAP_API_KEY_MIN_LENGTH} characters`,
     }),
+  // D30: https is required unless this is explicitly enabled for local testing.
+  // An empty value means the default (`false`).
+  ALLOW_INSECURE_HTTP: z
+    .string()
+    .trim()
+    .optional()
+    .superRefine((value, ctx) => {
+      if (value !== undefined && value !== "" && value !== "true" && value !== "false") {
+        ctx.addIssue({
+          code: "custom",
+          message: "must be true or false",
+        });
+      }
+    })
+    .transform((value) => value === "true"),
   // 0 asks the OS for an ephemeral port, which keeps integration tests from
   // colliding with a running development server. An empty value means "use the
   // default" instead of coercing to 0.
@@ -138,6 +155,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     redisUrl: parsed.data.REDIS_URL,
     secretEncryptionKey: Buffer.from(parsed.data.SECRET_ENCRYPTION_KEY, "base64"),
     bootstrapApiKey: parsed.data.BOOTSTRAP_API_KEY,
+    allowInsecureHttp: parsed.data.ALLOW_INSECURE_HTTP,
     port: parsed.data.PORT,
   };
 }

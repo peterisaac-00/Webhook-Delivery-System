@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import { Router } from "express";
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -27,7 +29,12 @@ afterAll(async () => {
 
 function apiApp(): ReturnType<typeof createApp> {
   return createApp({
-    api: { prisma, bootstrapApiKey },
+    api: {
+      prisma,
+      bootstrapApiKey,
+      secretEncryptionKey: randomBytes(32),
+      allowInsecureHttp: false,
+    },
   });
 }
 

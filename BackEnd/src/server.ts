@@ -100,6 +100,8 @@ export async function startServer(
       api: {
         prisma,
         bootstrapApiKey: options.config.bootstrapApiKey,
+        secretEncryptionKey: options.config.secretEncryptionKey,
+        allowInsecureHttp: options.config.allowInsecureHttp,
       },
     });
     const server = await listen(app, options.config.port);

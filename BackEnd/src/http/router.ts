@@ -1,13 +1,12 @@
 import { Router } from "express";
 
-import type { PrismaClient } from "../generated/prisma/client.js";
 import {
   createBootstrapAuthMiddleware,
   createUserAuthMiddleware,
 } from "./auth.js";
+import { createEndpointHandler, type EndpointRoutesOptions } from "./endpoints.js";
 
-export interface ApiRouterOptions {
-  prisma: PrismaClient;
+export interface ApiRouterOptions extends EndpointRoutesOptions {
   bootstrapApiKey: string;
 }
 
@@ -31,6 +30,8 @@ export function createApiRouter(options: ApiRouterOptions): Router {
   router.use("/deliveries", requireUserAuth);
 
   router.use("/api-keys", requireBootstrapAuth);
+
+  router.post("/endpoints", createEndpointHandler(options));
 
   return router;
 }

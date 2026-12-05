@@ -9,6 +9,7 @@
 | M1 | M1.3 — Provisioning | ✅ Done | 2026-12-05 |
 | M1 | M1.4 — API skeleton | ✅ Done | 2026-12-05 |
 | M1 | M1.5 — Authentication | ✅ Done | 2026-12-05 |
+| M1 | M1.6 — Create endpoint | ✅ Done | 2026-12-05 |
 
 ---
 
@@ -353,3 +354,78 @@
 | Deleted keys | API-key rows are hard-deleted (D16/D24), so the next request using the old key immediately returns `401`. |
 | Scope | No endpoint, event, delivery, or API-key handlers were added; those belong to M1.6, M1.7, M2, and M4. |
 | Next task | M1.6 — Create endpoint. |
+
+---
+
+## M1.6 — Create endpoint
+
+*Goal:* Create owner-scoped endpoints with a server-generated signing secret, URL shape validation, `is_active`, and subscribed `event_types`; reject client-supplied secret and ownership fields.
+
+*Done when:* Endpoint is stored; the secret is returned exactly once in the create response and only its ciphertext is stored.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Signing-secret generation | `whsec_<base64url(32 random bytes)>` per endpoint (D4) | `BackEnd/src/endpoints/signing-secret.ts` |
+| 2 | Secret encryption | AES-256-GCM with a fresh 12-byte IV and 16-byte tag, stored as base64url `iv:tag:ciphertext` (D4) | `BackEnd/src/endpoints/signing-secret.ts` |
+| 3 | Create request validation | Zod body validation with URL shape rules, event-type normalization, and `.strict()` unknown-field rejection (D4/D7/D29) | `BackEnd/src/endpoints/create-endpoint.ts` |
+| 4 | Create handler | `POST /api/v1/endpoints`, owner from `request.auth`, 201 response with the D34 representation plus `signing_secret` once | `BackEnd/src/http/endpoints.ts` |
+| 5 | Route wiring | Mounts the create handler behind the existing user-auth guard | `BackEnd/src/http/router.ts` |
+| 6 | Transport policy | Adds `ALLOW_INSECURE_HTTP` (default `false`) so https is required unless explicitly enabled for local testing (D30) | `BackEnd/src/config/env.ts`, `BackEnd/.env.example`, `BackEnd/src/server.ts` |
+| 7 | Unit tests | Secret shape, uniqueness, encryption round-trip, fresh IV, wrong-key/tamper rejection, malformed ciphertext | `BackEnd/tests/endpoints/signing-secret.test.ts` |
+| 8 | API tests | Creation, response shape, ciphertext-only storage, defaults, normalization, URL rules, secret/ownership rejection, auth | `BackEnd/tests/http/endpoints.test.ts` |
+| 9 | Config tests | `ALLOW_INSECURE_HTTP` default, parsing, and rejection of invalid values | `BackEnd/tests/config/env.test.ts` |
+| 10 | Existing test update | Authentication fixtures now supply the encryption key and transport policy | `BackEnd/tests/http/auth.test.ts` |
+
+### Create request and response
+
+| Item | Behavior |
+|------|----------|
+| Body | `{ "url": string, "is_active"?: boolean, "event_types"?: string[] }`; `url` is required, `is_active` defaults to `true`, and `event_types` defaults to `[]` |
+| URL rules | Absolute http/https URL, at most 2,048 characters, no embedded credentials, no fragment; plain http only when `ALLOW_INSECURE_HTTP=true` (D29/D30) |
+| `event_types` | Trimmed, de-duplicated in first-seen order, at most 50 entries, each 1-100 characters (D8/D29) |
+| Rejected fields | Any unknown field, including `user_id`, `id`, `signing_secret`, `secret`, `signing_secret_ciphertext`, and `secret_key_version` (D4/D7/D29) |
+| Success | `201` with `id`, `url`, `is_active`, `event_types`, `created_at`, `updated_at`, and the plaintext `signing_secret` once |
+| Persistence | `signing_secret_ciphertext` only, with `secret_key_version = 1`; ownership comes from `request.auth.userId` |
+| SSRF scope | DNS/address blocking is deliberately deferred to M3.2; M1.6 performs URL shape and scheme validation only |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Endpoint is stored | Created an endpoint through the authenticated route and read the row back | ✅ Stored with the authenticated owner |
+| Secret is returned once | Checked the 201 response body | ✅ `signing_secret` present with the documented `whsec_` shape |
+| Only ciphertext is stored | Compared the response secret with the stored column and the raw JSON row | ✅ No plaintext secret in the row; AES-256-GCM `iv:tag:ciphertext` stored |
+| Stored secret is recoverable | Decrypted the stored ciphertext with the configured master key in the test | ✅ Equals the returned plaintext secret |
+| Secret key version | Read the stored row | ✅ `secret_key_version = 1` |
+| Ownership is credential-derived | Sent another user's `user_id` in the body | ✅ `400 validation_error`; no endpoint created |
+| Client-supplied secrets are rejected | Tried `signing_secret`, `secret`, `signing_secret_ciphertext`, and `secret_key_version` | ✅ All `400 validation_error` |
+| URL shape rules | Tested relative, bare-host, ftp, credentialed, fragment, empty, oversized, and plain-http URLs | ✅ All `400 validation_error`; 2,048-character boundary accepted |
+| Transport policy | Sent an http URL with and without `ALLOW_INSECURE_HTTP` | ✅ Rejected by default; accepted when enabled |
+| Event-type normalization | Sent untrimmed duplicates and invalid values | ✅ Trimmed and de-duplicated; empty, over-long, non-array, and 51-entry inputs rejected |
+| Auth required | Created an endpoint without a key | ✅ `401 unauthorized`; no row created |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 11 files, 106 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Create an endpoint | `POST /api/v1/endpoints` with `Authorization: Bearer <user-key>` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Secret name | The create response exposes the plaintext secret as `signing_secret`; representation fields use snake_case per D34. |
+| Secret visibility | The create handler is the only endpoint path that returns plaintext. GET, list, and PATCH arrive in M4.3 and must never return it (D4/D34). |
+| Encryption boundary | The API encrypts on create and does not decrypt. `decryptSigningSecret` exists for the future worker and tests; it is not called by any API route. |
+| Create defaults | `is_active` and `event_types` are optional because the endpoint table defines defaults; the URL remains mandatory. |
+| Event-type limit | The 50-entry limit is enforced on the request array before de-duplication so the documented request bound is explicit. |
+| Transport policy | `ALLOW_INSECURE_HTTP` defaults to `false`; production traffic must use https endpoints (D30). |
+| SSRF deferral | No DNS resolution or address blocking was added in M1.6. The M3.2 validator will run on create/update before delivery and will reject loopback, private, link-local, and unspecified targets (D14/D31). |
+| Route scope | Only `POST /api/v1/endpoints` was added. GET/list/PATCH/DELETE/rotate-secret remain in M4.3. |
+| Next task | M1.7 — Ingest event. |

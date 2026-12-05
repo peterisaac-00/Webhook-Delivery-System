@@ -14,6 +14,7 @@ function validEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     REDIS_URL: "redis://localhost:6379",
     SECRET_ENCRYPTION_KEY: VALID_SECRET_KEY,
     BOOTSTRAP_API_KEY: VALID_BOOTSTRAP_KEY,
+    ALLOW_INSECURE_HTTP: "false",
     PORT: "3000",
     ...overrides,
   };
@@ -28,6 +29,7 @@ describe("loadConfig", () => {
     );
     expect(config.redisUrl).toBe("redis://localhost:6379");
     expect(config.bootstrapApiKey).toBe(VALID_BOOTSTRAP_KEY);
+    expect(config.allowInsecureHttp).toBe(false);
     expect(config.port).toBe(3000);
     expect(Buffer.isBuffer(config.secretEncryptionKey)).toBe(true);
     expect(config.secretEncryptionKey).toHaveLength(32);
@@ -39,6 +41,28 @@ describe("loadConfig", () => {
   it("defaults the port to 3000", () => {
     expect(loadConfig(validEnv({ PORT: undefined })).port).toBe(3000);
     expect(loadConfig(validEnv({ PORT: "" })).port).toBe(3000);
+  });
+
+  it("defaults insecure http endpoints to disabled", () => {
+    expect(loadConfig(validEnv({ ALLOW_INSECURE_HTTP: undefined })).allowInsecureHttp).toBe(
+      false,
+    );
+    expect(loadConfig(validEnv({ ALLOW_INSECURE_HTTP: "" })).allowInsecureHttp).toBe(false);
+  });
+
+  it("parses ALLOW_INSECURE_HTTP as a boolean", () => {
+    expect(loadConfig(validEnv({ ALLOW_INSECURE_HTTP: "true" })).allowInsecureHttp).toBe(
+      true,
+    );
+    expect(loadConfig(validEnv({ ALLOW_INSECURE_HTTP: "false" })).allowInsecureHttp).toBe(
+      false,
+    );
+  });
+
+  it("rejects an invalid ALLOW_INSECURE_HTTP value", () => {
+    expect(() =>
+      loadConfig(validEnv({ ALLOW_INSECURE_HTTP: "yes" })),
+    ).toThrow(ConfigError);
   });
 
   it("accepts postgres, postgresql, redis, and rediss schemes", () => {
