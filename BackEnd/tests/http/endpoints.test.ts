@@ -15,6 +15,7 @@ const prisma = createPrismaClient();
 const bootstrapApiKey = "b".repeat(43);
 const secretEncryptionKey = randomBytes(32);
 const ENDPOINT_URL = "https://example.com/webhooks";
+const deliveryQueue = { enqueueDelivery: async () => undefined };
 
 async function truncateAll(): Promise<void> {
   await prisma.$executeRawUnsafe(
@@ -35,6 +36,7 @@ function apiApp(allowInsecureHttp = false): ReturnType<typeof createApp> {
       bootstrapApiKey,
       secretEncryptionKey,
       allowInsecureHttp,
+      deliveryQueue,
     },
   });
 }

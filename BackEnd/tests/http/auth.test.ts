@@ -14,6 +14,7 @@ import {
 
 const prisma = createPrismaClient();
 const bootstrapApiKey = "b".repeat(43);
+const deliveryQueue = { enqueueDelivery: async () => undefined };
 
 async function truncateAll(): Promise<void> {
   await prisma.$executeRawUnsafe(
@@ -34,6 +35,7 @@ function apiApp(): ReturnType<typeof createApp> {
       bootstrapApiKey,
       secretEncryptionKey: randomBytes(32),
       allowInsecureHttp: false,
+      deliveryQueue,
     },
   });
 }

@@ -7,6 +7,10 @@ import type { AppConfig } from "./config/env.js";
 import { createPrismaClient } from "./db/client.js";
 import type { PrismaClient } from "./generated/prisma/client.js";
 import { createApp } from "./http/app.js";
+import {
+  createDeliveryQueue,
+  type DeliveryQueue,
+} from "./queue/delivery-queue.js";
 import { createRedisClient } from "./redis/client.js";
 
 export interface StartServerOptions {
@@ -18,6 +22,7 @@ export interface RunningServer {
   server: Server;
   prisma: PrismaClient;
   redis: Redis;
+  deliveryQueue: DeliveryQueue;
   /** Actual bound port; differs from config when `PORT=0`. */
   port: number;
   close(): Promise<void>;
@@ -90,11 +95,14 @@ export async function startServer(
 ): Promise<RunningServer> {
   const prisma = createPrismaClient(options.config.databaseUrl);
   const redis = createRedisClient(options.config.redisUrl);
+  const deliveryQueue = createDeliveryQueue(options.config.redisUrl);
 
   try {
     await prisma.$queryRaw`SELECT 1`;
     await redis.connect();
     await redis.ping();
+
+    await deliveryQueue.waitUntilReady();
 
     const app = createApp({
       api: {
@@ -102,6 +110,7 @@ export async function startServer(
         bootstrapApiKey: options.config.bootstrapApiKey,
         secretEncryptionKey: options.config.secretEncryptionKey,
         allowInsecureHttp: options.config.allowInsecureHttp,
+        deliveryQueue,
       },
     });
     const server = await listen(app, options.config.port);
@@ -113,6 +122,7 @@ export async function startServer(
       server,
       prisma,
       redis,
+      deliveryQueue,
       port: boundPort(server),
       async close() {
         if (closed) {
@@ -124,14 +134,19 @@ export async function startServer(
           await closeServer(server);
         } finally {
           try {
-            await closeRedis(redis);
+            await deliveryQueue.close();
           } finally {
-            await prisma.$disconnect();
+            try {
+              await closeRedis(redis);
+            } finally {
+              await prisma.$disconnect();
+            }
           }
         }
       },
     };
   } catch (error) {
+    await deliveryQueue.close().catch(() => undefined);
     await closeRedis(redis);
     await prisma.$disconnect().catch(() => undefined);
     throw error;

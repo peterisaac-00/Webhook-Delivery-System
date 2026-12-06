@@ -10,6 +10,7 @@
 | M1 | M1.4 — API skeleton | ✅ Done | 2026-12-05 |
 | M1 | M1.5 — Authentication | ✅ Done | 2026-12-05 |
 | M1 | M1.6 — Create endpoint | ✅ Done | 2026-12-05 |
+| M1 | M1.7 — Ingest event | ✅ Done | 2026-12-06 |
 
 ---
 
@@ -429,3 +430,89 @@
 | SSRF deferral | No DNS resolution or address blocking was added in M1.6. The M3.2 validator will run on create/update before delivery and will reject loopback, private, link-local, and unspecified targets (D14/D31). |
 | Route scope | Only `POST /api/v1/endpoints` was added. GET/list/PATCH/DELETE/rotate-secret remain in M4.3. |
 | Next task | M1.7 — Ingest event. |
+
+---
+
+## M1.7 — Ingest event
+
+*Goal:* Accept authenticated events, persist the event and matching pending deliveries atomically, and enqueue one BullMQ job per delivery without letting a queue outage fail ingestion.
+
+*Done when:* Response is `202` with the event ID and delivery count.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Event request validation | Zod body validation for `type` (trimmed, 1-100 characters) and `payload` (object or array), with `.strict()` rejection of identifiers, ownership fields, timestamps, and secrets (D28/D29) | `BackEnd/src/events/create-event.ts` |
+| 2 | Raw body capture | The JSON parser keeps the exact request bytes so the stored payload is not a re-serialized approximation (D25/D28) | `BackEnd/src/http/app.ts` |
+| 3 | Raw payload extraction | Structural scanner returns the exact top-level `payload` member text, including whitespace, handles nested values and escapes, and follows `JSON.parse` duplicate-key semantics | `BackEnd/src/events/raw-payload.ts` |
+| 4 | Ingestion handler | Media-type check, validation, owner from `request.auth`, fan-out query, transactional event/delivery commit, enqueue, and `202` response (D8/D9/D15/D28) | `BackEnd/src/http/events.ts` |
+| 5 | Fan-out selection | Active, non-soft-deleted endpoints owned by the authenticated user whose `event_types` contains the event type, matched case-sensitively | `BackEnd/src/http/events.ts` |
+| 6 | Delivery fan-out | One `pending` delivery per matching endpoint, created in the same transaction as the event | `BackEnd/src/http/events.ts` |
+| 7 | Queue producer | BullMQ queue with `jobId = delivery.id`, one job per delivery, completed/failed jobs removed, and enqueue failures swallowed (D15) | `BackEnd/src/queue/delivery-queue.ts` |
+| 8 | Route and startup wiring | Mounts `POST /api/v1/events` behind the user-auth guard and creates/readies/closes the queue with the API process | `BackEnd/src/http/router.ts`, `BackEnd/src/server.ts` |
+| 9 | Unit tests | Raw-member extraction and request validation | `BackEnd/tests/events/raw-payload.test.ts`, `BackEnd/tests/events/create-event.test.ts` |
+| 10 | API tests | End-to-end ingestion, fan-out, raw payload fidelity, queue jobs, validation, media types, size limit, auth, and enqueue failure | `BackEnd/tests/http/events.test.ts` |
+| 11 | Existing test updates | API fixtures now supply the delivery enqueuer required by the router | `BackEnd/tests/http/auth.test.ts`, `BackEnd/tests/http/endpoints.test.ts` |
+
+### Ingestion contract
+
+| Item | Behavior |
+|------|----------|
+| Request | `POST /api/v1/events` with `Authorization: Bearer <user-key>` and `Content-Type: application/json` |
+| Body | `{ "type": string, "payload": object \| array }`; `type` is trimmed, 1-100 characters, and matched case-sensitively |
+| Rejected fields | Any unknown field, including `id`, `event_id`, `user_id`, `created_at`, `updated_at`, and secret fields (D28/D29) |
+| Media type | Anything other than `application/json` returns `415 unsupported_media_type` (D29) |
+| Body size | More than 1 MiB returns `413 payload_too_large` (D29) |
+| Persistence | Event row stores JSONB `payload` plus byte-exact `raw_payload`; owner comes from `request.auth.userId` |
+| Fan-out | One `pending` delivery per active, non-deleted endpoint owned by the user whose `event_types` contains the type; zero matches are allowed (D8/D9/D16) |
+| Queue | One BullMQ job per delivery with `jobId = delivery.id`; job data is `{ deliveryId }` (D15) |
+| Enqueue failure | The event and deliveries stay committed and the response is still `202` (D15) |
+| Success | `202` with `{ "event_id": "<uuid>", "delivery_count": <integer> }` (D28) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Event is stored | Sent an event through the authenticated route and read the row back | ✅ Stored with the authenticated owner |
+| Response contract | Checked status and body | ✅ `202` with UUID `event_id` and `delivery_count` |
+| Raw payload fidelity | Sent payload text with non-canonical whitespace and nested values | ✅ `raw_payload` matched the exact payload slice; JSONB matched its parsed value |
+| Array payload | Sent `payload` as an array | ✅ Accepted; stored as JSONB and exact raw text |
+| Matching fan-out | Created active, inactive, soft-deleted, unmatched, and other-owner endpoints | ✅ Only active, non-deleted, owned endpoints containing the type received deliveries |
+| Delivery state | Read each created delivery row | ✅ `pending`, `attempt_count = 0`, no claim, no `next_attempt_at` |
+| Queue jobs | Read each delivery's job from Redis | ✅ One `deliver` job per delivery with `jobId = delivery.id` and `{ deliveryId }` |
+| Zero matches | Sent an event no endpoint subscribed to | ✅ `202` with `delivery_count = 0`; event stored; no deliveries or jobs |
+| Type normalization | Sent untrimmed and differently cased types | ✅ Trimmed; matching stayed case-sensitive |
+| Request validation | Tested missing/empty/overlong `type`, missing/null/primitive payloads, and top-level arrays/null | ✅ All `400 validation_error`; no rows created |
+| Client-supplied fields | Tried identifiers, ownership, timestamps, and secret fields | ✅ All `400 validation_error` |
+| Media types | Sent `text/plain`, form encoding, and no content type | ✅ All `415 unsupported_media_type` |
+| Malformed JSON | Sent truncated JSON | ✅ `400 validation_error` |
+| Oversized body | Sent more than 1 MiB | ✅ `413 payload_too_large` |
+| Auth required | Sent an event without a key | ✅ `401 unauthorized`; no event created |
+| Enqueue failure | Used an enqueuer that throws | ✅ `202` with the delivery committed and no job |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 14 files, 150 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Ingest an event | `POST /api/v1/events` with `Authorization: Bearer <user-key>` and a JSON body |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Raw payload | The request's exact bytes are captured by the JSON parser, then only the top-level `payload` slice is stored in `raw_payload`. Delivery re-serialization would break byte-exact signing (D25). |
+| Payload extraction | The scanner trusts that the body already parsed as JSON. It still handles strings, escapes, nesting, duplicate keys, and a leading BOM so the stored slice matches what `JSON.parse` sees. |
+| Media-type check | `express.json` leaves non-JSON bodies unparsed, so the handler explicitly returns `415` before validation instead of reporting a misleading `400`. |
+| Atomic fan-out | Event and deliveries are created with one nested Prisma write, so enqueue only runs after both are committed (D9/D15). |
+| Queue producer | `BullMQ 6.7.12` is now a runtime dependency. The queue uses its own BullMQ-managed Redis connection; the API's ioredis client remains a startup health check. |
+| Queue names | Queue `webhook-deliveries`, job name `deliver`, and job data `{ deliveryId }` are implementation names chosen here; no earlier decision fixed them. |
+| Enqueue errors | Failures are intentionally swallowed in the request path. The committed delivery row is the source of truth and recovery is M2's sweeper, so ingestion never fails because Redis is down (D15). |
+| Worker scope | No consumer exists yet; jobs stay waiting until M1.8. Retry scheduling, claims, attempts, and the sweeper remain M2. |
+| Process layout | The API creates the queue during startup and closes it during shutdown. `PROCESS_ROLE` and worker startup remain part of M1.8 (D36). |
+| SSRF | Endpoint URL checks still cover shape and transport only; DNS/address blocking remains M3.2 (D14/D31). |
+| Next task | M1.8 — Worker happy path. |
