@@ -65,6 +65,57 @@ describe("loadConfig", () => {
     ).toThrow(ConfigError);
   });
 
+  it("defaults the process role to all", () => {
+    expect(loadConfig(validEnv({ PROCESS_ROLE: undefined })).processRole).toBe("all");
+    expect(loadConfig(validEnv({ PROCESS_ROLE: "" })).processRole).toBe("all");
+  });
+
+  it.each(["api", "worker", "all"] as const)(
+    "accepts the %s process role",
+    (role) => {
+      expect(loadConfig(validEnv({ PROCESS_ROLE: role })).processRole).toBe(role);
+    },
+  );
+
+  it("trims the process role", () => {
+    expect(loadConfig(validEnv({ PROCESS_ROLE: " worker " })).processRole).toBe(
+      "worker",
+    );
+  });
+
+  it("rejects an invalid process role", () => {
+    expect(() => loadConfig(validEnv({ PROCESS_ROLE: "scheduler" }))).toThrow(
+      ConfigError,
+    );
+  });
+
+  it("defaults worker concurrency to 5", () => {
+    expect(
+      loadConfig(validEnv({ WORKER_CONCURRENCY: undefined })).workerConcurrency,
+    ).toBe(5);
+    expect(
+      loadConfig(validEnv({ WORKER_CONCURRENCY: "" })).workerConcurrency,
+    ).toBe(5);
+  });
+
+  it("accepts worker concurrency boundaries", () => {
+    expect(
+      loadConfig(validEnv({ WORKER_CONCURRENCY: "1" })).workerConcurrency,
+    ).toBe(1);
+    expect(
+      loadConfig(validEnv({ WORKER_CONCURRENCY: "50" })).workerConcurrency,
+    ).toBe(50);
+  });
+
+  it.each(["0", "51", "-1", "2.5", "many"])(
+    "rejects worker concurrency %s",
+    (value) => {
+      expect(() =>
+        loadConfig(validEnv({ WORKER_CONCURRENCY: value })),
+      ).toThrow(ConfigError);
+    },
+  );
+
   it("accepts postgres, postgresql, redis, and rediss schemes", () => {
     expect(
       loadConfig(

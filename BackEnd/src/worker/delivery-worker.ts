@@ -1,0 +1,74 @@
+import { Worker } from "bullmq";
+
+import type { PrismaClient } from "../generated/prisma/client.js";
+import {
+  DELIVERY_QUEUE_NAME,
+  type DeliveryJobData,
+} from "../queue/delivery-queue.js";
+import { createDeliveryProcessor } from "./delivery-processor.js";
+
+export interface StartDeliveryWorkerOptions {
+  prisma: PrismaClient;
+  redisUrl: string;
+  /** D32: BullMQ worker concurrency, validated by startup config. */
+  concurrency: number;
+  /** Override for tests; production always uses the 10-second default. */
+  requestTimeoutMs?: number;
+}
+
+export interface RunningDeliveryWorker {
+  worker: Worker<DeliveryJobData>;
+  close(): Promise<void>;
+}
+
+/**
+ * Creates the BullMQ consumer for the delivery queue. A worker connection must
+ * allow unlimited blocking retries, unlike the API producer connection.
+ */
+export async function startDeliveryWorker(
+  options: StartDeliveryWorkerOptions,
+): Promise<RunningDeliveryWorker> {
+  const processor = createDeliveryProcessor({
+    prisma: options.prisma,
+    ...(options.requestTimeoutMs === undefined
+      ? {}
+      : { requestTimeoutMs: options.requestTimeoutMs }),
+  });
+
+  const worker = new Worker<DeliveryJobData>(DELIVERY_QUEUE_NAME, processor, {
+    connection: { url: options.redisUrl, maxRetriesPerRequest: null },
+    concurrency: options.concurrency,
+  });
+
+  // Without listeners these EventEmitter errors would be unhandled. Structured
+  // Pino logging with job/event/delivery IDs arrives in M5.1.
+  worker.on("error", (error) => {
+    console.error(`Delivery worker error: ${error.message}`);
+  });
+
+  worker.on("failed", (job, error) => {
+    console.error(
+      `Delivery job ${job?.id ?? "unknown"} failed: ${error.message}`,
+    );
+  });
+
+  try {
+    await worker.waitUntilReady();
+  } catch (error) {
+    await worker.close().catch(() => undefined);
+    throw error;
+  }
+
+  let closed = false;
+
+  return {
+    worker,
+    async close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      await worker.close();
+    },
+  };
+}

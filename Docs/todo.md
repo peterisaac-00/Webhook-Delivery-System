@@ -11,6 +11,7 @@
 | M1 | M1.5 — Authentication | ✅ Done | 2026-12-05 |
 | M1 | M1.6 — Create endpoint | ✅ Done | 2026-12-05 |
 | M1 | M1.7 — Ingest event | ✅ Done | 2026-12-06 |
+| M1 | M1.8 — Worker happy path | ✅ Done | 2026-12-06 |
 
 ---
 
@@ -516,3 +517,90 @@
 | Process layout | The API creates the queue during startup and closes it during shutdown. `PROCESS_ROLE` and worker startup remain part of M1.8 (D36). |
 | SSRF | Endpoint URL checks still cover shape and transport only; DNS/address blocking remains M3.2 (D14/D31). |
 | Next task | M1.8 — Worker happy path. |
+
+---
+
+## M1.8 — Worker happy path
+
+*Goal:* Consume a delivery job, send the event to the target endpoint with the event ID header and a 10-second timeout, record the attempt, and set `success` or `failed`.
+
+*Done when:* `webhook.site` receives the event; an attempt row exists.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Process role configuration | `PROCESS_ROLE` (`api`, `worker`, `all`; default `all`) and `WORKER_CONCURRENCY` (integer 1-50; default 5) are validated with the rest of startup config (D32/D36) | `BackEnd/src/config/env.ts`, `BackEnd/.env.example` |
+| 2 | Runtime role selection | `main.ts` starts the API, the worker, or both; `all` shares one Prisma client, and worker-only startup pings PostgreSQL before consuming | `BackEnd/src/runtime.ts`, `BackEnd/src/main.ts` |
+| 3 | Delivery HTTP client | `POST` with `Content-Type: application/json`, the exact stored `raw_payload` body, `X-Webhook-Event-Id`, a 10-second timeout, no redirect following, and a 4,096-byte response cap (D25/D34) | `BackEnd/src/worker/delivery-request.ts` |
+| 4 | Result classifier | `2xx` success; `408`, `425`, `429`, and `5xx` retryable; other statuses, including every `3xx`, terminal (D11/D27) | `BackEnd/src/worker/classification.ts` |
+| 5 | Delivery processor | Loads the delivery, event, and endpoint; sends the request; records one attempt with the database-assigned attempt number; sets `success` or `failed` | `BackEnd/src/worker/delivery-processor.ts` |
+| 6 | BullMQ consumer | Worker for `webhook-deliveries` with configured concurrency, a blocking-safe Redis connection, readiness check, error/failed listeners, and idempotent close | `BackEnd/src/worker/delivery-worker.ts` |
+| 7 | HTTP client tests | Payload/header contract, redirect handling, response cap, timeout, and unreachable target | `BackEnd/tests/worker/delivery-request.test.ts` |
+| 8 | Worker integration tests | Happy path, `500`, `404`, timeout, and a missing delivery | `BackEnd/tests/worker/delivery-worker.test.ts` |
+| 9 | Classifier tests | Table-driven status classification | `BackEnd/tests/worker/classification.test.ts` |
+| 10 | Runtime role tests | `api`, `worker`, and `all` startup, plus worker consumption | `BackEnd/tests/server/runtime.test.ts` |
+| 11 | Configuration tests | Role and concurrency defaults, valid values, and rejection cases | `BackEnd/tests/config/env.test.ts` |
+| 12 | Shared HTTP receiver | Loopback receiver helper that closes aborted connections | `BackEnd/tests/support/http-receiver.ts` |
+
+### Delivery contract
+
+| Item | Behavior |
+|------|----------|
+| Job | Queue `webhook-deliveries`, job name `deliver`, data `{ deliveryId }`, `jobId = delivery.id` |
+| Request | `POST` to the endpoint URL with `Content-Type: application/json` |
+| Body | The event's stored `raw_payload` text, byte-for-byte; never re-serialized (D25) |
+| Headers | `X-Webhook-Event-Id: <event UUID>`; signature and timestamp headers are added in M3.1 |
+| Timeout | 10 seconds covering DNS, connect, TLS, upload, and response body read (D25/D26) |
+| Redirects | Not followed; a `3xx` is returned as a terminal result (D25) |
+| Response body | Read through a 4,096-byte cap, decoded as UTF-8 with replacement, then the stream is cancelled (D34) |
+| Attempt number | `attempt_count + 1`, assigned inside the result transaction; never BullMQ's counter (D15) |
+| Attempt fields | `status_code`, `response_body`, `error`, `error_code`, `classification` |
+| Success | A `2xx` attempt sets the delivery to `success` |
+| Non-success in M1 | Any non-success attempt sets the delivery to `failed`; retry scheduling and `retrying` arrive in M2 (D15/D26) |
+| Network failure | `status_code` is null, `error_code` is `timeout` or `network_error`, and classification is retryable |
+| Missing/terminal delivery | The job completes without side effects and no attempt is written |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Real receiver delivery | Started `PROCESS_ROLE=all`, provisioned a user, created an endpoint targeting a fresh `webhook.site` token, and ingested one event | ✅ `webhook.site` recorded a `POST` with the event UUID in `X-Webhook-Event-Id`, `application/json`, and the event payload |
+| Attempt row exists | Queried PostgreSQL for the demo event | ✅ One attempt, `attempt_number = 1`, `status_code = 200`, `classification = success`; delivery `success`, `attempt_count = 1` |
+| Happy path integration | Worker test against a loopback receiver | ✅ Exact `raw_payload` and event ID received; success attempt recorded |
+| Retryable failure | Receiver answered `500` | ✅ Attempt `retryable`, delivery `failed` with `attempt_count = 1` |
+| Terminal failure | Receiver answered `404` | ✅ Attempt `terminal`, delivery `failed` |
+| Timeout | Receiver never answered; test timeout set to 75 ms | ✅ Attempt had null status code, `error_code = timeout`, `retryable` classification |
+| Redirects | Receiver answered `302` with a `Location` | ✅ Client returned the `302` instead of following it |
+| Response cap | Receiver sent more than 4,096 bytes | ✅ Stored body was exactly the first 4,096 bytes |
+| Unreachable target | Requested a closed loopback port | ✅ Returned `network_error` without throwing |
+| Missing delivery | Enqueued a random delivery ID | ✅ Job completed and no attempt was written |
+| Process roles | Started `api`, `worker`, and `all` through `startRuntime` | ✅ API-only had no worker; worker-only had no HTTP server; `all` served HTTP and consumed jobs |
+| Worker concurrency | Parsed 1, 5, and 50; rejected 0, 51, -1, 2.5, and text | ✅ Startup validation matched D32 |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 18 files, 204 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Run API and worker | `PROCESS_ROLE=all npm run dev` (PowerShell: `$env:PROCESS_ROLE='all'; npm run dev`) |
+| Run API only | `PROCESS_ROLE=api npm run dev` |
+| Run worker only | `PROCESS_ROLE=worker npm run dev` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| M1 failure semantics | This slice records one attempt. Any non-success result is `failed`; M2.1/M2.2 replace that with `retrying`, jittered delays, and `next_attempt_at`. |
+| No claim yet | The D15 atomic claim, claim lease, and result-transaction lock are M2.2. For M1 the deterministic `jobId` collapses duplicate enqueues, and the result transaction skips a delivery that already reached `success` or `failed`. |
+| At-least-once | A crash between the HTTP request and the result transaction can still duplicate a delivery after M2 recovery; receivers deduplicate by event ID (D15). |
+| Signatures | No signature or timestamp header is sent in M1.8. M3.1 decrypts the endpoint secret and adds `X-Webhook-Timestamp` and `X-Webhook-Signature`. |
+| SSRF | No DNS resolution or address pinning occurs yet; M3.2 adds the create/update and pre-delivery checks (D14). |
+| Error codes | `timeout` and `network_error` are implementation-chosen `error_code` values for attempt history; no decision fixes them. |
+| Body cap | The 4,096-byte read cap is implemented with the delivery client now, as required by D25/D34; M2.6 adds the oversized-body failure test. |
+| Connection mode | The API producer uses `maxRetriesPerRequest: 1`; the BullMQ worker uses `maxRetriesPerRequest: null` because its blocking connection must retry indefinitely. |
+| Lifecycle | `startRuntime` exposes idempotent `close()` handles used by tests. `SIGTERM` draining and dependency-shutdown behavior remain M5.3/M5.4. |
+| Next task | M1.9 — Slice tests and demo. |

@@ -2,6 +2,15 @@ import { z } from "zod";
 
 import { BOOTSTRAP_API_KEY_MIN_LENGTH } from "../auth/bootstrap-key.js";
 
+/** D36: one process can run the API, the worker, or both. */
+export const PROCESS_ROLES = ["api", "worker", "all"] as const;
+export type ProcessRole = (typeof PROCESS_ROLES)[number];
+
+/** D32: BullMQ worker concurrency bounds. */
+export const DEFAULT_WORKER_CONCURRENCY = 5;
+export const MIN_WORKER_CONCURRENCY = 1;
+export const MAX_WORKER_CONCURRENCY = 50;
+
 /**
  * Startup configuration. Every value is validated before the process opens a
  * database connection or binds a port, so a bad deployment fails immediately
@@ -17,6 +26,10 @@ export interface AppConfig {
   /** D30: plain http endpoint URLs are accepted only when enabled locally. */
   allowInsecureHttp: boolean;
   port: number;
+  /** D36: which part of the system this process runs. */
+  processRole: ProcessRole;
+  /** D32: BullMQ worker concurrency. */
+  workerConcurrency: number;
 }
 
 export class ConfigError extends Error {
@@ -126,6 +139,47 @@ const envSchema = z.object({
         .min(0, { message: "must be between 0 and 65535" })
         .max(65535, { message: "must be between 0 and 65535" }),
     ),
+  // D36: `all` is the local/default role so one process runs both parts.
+  PROCESS_ROLE: z
+    .string()
+    .trim()
+    .optional()
+    .superRefine((value, ctx) => {
+      if (
+        value !== undefined &&
+        value !== "" &&
+        !PROCESS_ROLES.includes(value as ProcessRole)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message: `must be one of ${PROCESS_ROLES.join(", ")}`,
+        });
+      }
+    })
+    .transform((value) =>
+      value === undefined || value === "" ? "all" : (value as ProcessRole),
+    ),
+  // D32: integer 1-50. Empty means the default of 5.
+  WORKER_CONCURRENCY: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) =>
+      value === undefined || value === ""
+        ? DEFAULT_WORKER_CONCURRENCY
+        : Number(value),
+    )
+    .pipe(
+      z
+        .number()
+        .int()
+        .min(MIN_WORKER_CONCURRENCY, {
+          message: `must be between ${MIN_WORKER_CONCURRENCY} and ${MAX_WORKER_CONCURRENCY}`,
+        })
+        .max(MAX_WORKER_CONCURRENCY, {
+          message: `must be between ${MIN_WORKER_CONCURRENCY} and ${MAX_WORKER_CONCURRENCY}`,
+        }),
+    ),
 });
 
 function formatIssues(error: z.ZodError): string {
@@ -157,5 +211,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     bootstrapApiKey: parsed.data.BOOTSTRAP_API_KEY,
     allowInsecureHttp: parsed.data.ALLOW_INSECURE_HTTP,
     port: parsed.data.PORT,
+    processRole: parsed.data.PROCESS_ROLE,
+    workerConcurrency: parsed.data.WORKER_CONCURRENCY,
   };
 }

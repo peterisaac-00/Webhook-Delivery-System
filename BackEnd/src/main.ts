@@ -2,7 +2,7 @@ import { loadEnvFile } from "node:process";
 import { pathToFileURL } from "node:url";
 
 import { ConfigError, loadConfig } from "./config/env.js";
-import { startServer } from "./server.js";
+import { startRuntime } from "./runtime.js";
 
 function loadLocalEnvironment(): void {
   try {
@@ -29,10 +29,19 @@ export async function run(): Promise<void> {
   }
 
   try {
-    const running = await startServer({ config });
-    console.log(
-      `Webhook delivery API listening on port ${running.port} (PostgreSQL and Redis connected)`,
-    );
+    const running = await startRuntime(config);
+
+    if (running.server !== undefined) {
+      console.log(
+        `Webhook delivery API listening on port ${running.server.port} (PostgreSQL and Redis connected)`,
+      );
+    }
+
+    if (running.worker !== undefined) {
+      console.log(
+        `Webhook delivery worker started (concurrency ${config.workerConcurrency}, PostgreSQL and Redis connected)`,
+      );
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error(`Startup failed: ${message}`);

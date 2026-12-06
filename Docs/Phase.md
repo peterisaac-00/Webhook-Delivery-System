@@ -50,7 +50,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | ✅ M1.5 | Authentication | User API key authentication on user data routes. Keep the bootstrap key reserved for `/api/v1/api-keys`. | Valid key passes; missing or invalid key returns `401`. |
 | ✅ M1.6 | Create endpoint | `POST /api/v1/endpoints` with URL shape validation, a server-generated signing secret, `is_active`, and `event_types`; reject client-supplied secret fields. | Endpoint is stored; the secret is returned exactly once in the create response and only its ciphertext is stored. |
 | ✅ M1.7 | Ingest event | `POST /api/v1/events` authenticates, validates, stores the event, creates one `pending` delivery per matching endpoint, and enqueues one BullMQ job per delivery. | Response is `202` with the event ID and delivery count. |
-| M1.8 | Worker happy path | Consume a job, load the event/endpoint/delivery, send the HTTP request with the event ID header and a 10-second timeout, record the attempt, and set `success` or `failed`. | `webhook.site` receives the event; an attempt row exists. |
+| ✅ M1.8 | Worker happy path | Consume a job, load the event/endpoint/delivery, send the HTTP request with the event ID header and a 10-second timeout, record the attempt, and set `success` or `failed`. | `webhook.site` receives the event; an attempt row exists. |
 | M1.9 | Slice tests and demo | Add an integration test for the full path and a short demo script. | Test suite is green; demo succeeds. |
 
 **Demo:** create an endpoint, send an event, and show it arriving at `webhook.site`.  
