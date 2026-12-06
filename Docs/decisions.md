@@ -463,6 +463,7 @@
         migrate:dev: prisma migrate dev
         provision: tsx src/cli/provision.ts
         provision:prod: node dist/cli/provision.js
+        demo: tsx src/cli/demo.ts
         Exact commands
             npm run dev
             npm run build && npm start
@@ -471,7 +472,9 @@
             npm run migrate:dev -- --name <migration-name>
             npm run provision
             npm run build && npm run provision:prod
+            npm run demo -- --url <receiver-url>
         The five required scripts are dev, start, test, migrate, and provision
+        demo is the M1.9 end-to-end demonstration script
         test starts no app process; integration tests connect to PostgreSQL and Redis from Compose (D22)
         k6 is invoked directly with the Docker image in M6.2; no npm script wraps it
         Dev dependencies include tsx, Vitest, Supertest, and the Prisma CLI; the compiled start path uses normal dependencies only

@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M1 — Functional Skeleton
+## Current milestone: M1 — Functional Skeleton (complete); next: M2 — Reliability
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -12,6 +12,7 @@
 | M1 | M1.6 — Create endpoint | ✅ Done | 2026-12-05 |
 | M1 | M1.7 — Ingest event | ✅ Done | 2026-12-06 |
 | M1 | M1.8 — Worker happy path | ✅ Done | 2026-12-06 |
+| M1 | M1.9 — Slice tests and demo | ✅ Done | 2026-12-06 |
 
 ---
 
@@ -604,3 +605,66 @@
 | Connection mode | The API producer uses `maxRetriesPerRequest: 1`; the BullMQ worker uses `maxRetriesPerRequest: null` because its blocking connection must retry indefinitely. |
 | Lifecycle | `startRuntime` exposes idempotent `close()` handles used by tests. `SIGTERM` draining and dependency-shutdown behavior remain M5.3/M5.4. |
 | Next task | M1.9 — Slice tests and demo. |
+
+---
+
+## M1.9 — Slice tests and demo
+
+*Goal:* Prove the whole M1 path with one integration test and one short, repeatable demo.
+
+*Done when:* Test suite is green; demo succeeds.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Full-path integration test | Starts `PROCESS_ROLE=all`, creates an endpoint and event through the real HTTP API, waits for the worker, and checks the receiver, attempt row, delivery state, event payload, and exact raw payload | `BackEnd/tests/integration/full-path.test.ts` |
+| 2 | Demo script | Provisions a demo user, creates an endpoint, ingests an event, waits for the delivery attempt, and prints the result; defaults to a temporary loopback receiver and accepts `--url` for `webhook.site` | `BackEnd/src/cli/demo.ts` |
+| 3 | Demo npm script | `demo: tsx src/cli/demo.ts` (recorded in D37) | `BackEnd/package.json`, `Docs/decisions.md` |
+| 4 | Milestone record | Deliverables, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Demo contract
+
+| Item | Behavior |
+|------|----------|
+| Default target | A temporary loopback receiver at `127.0.0.1:<ephemeral>/demo/webhook`; no network access required |
+| External target | `npm run demo -- --url https://webhook.site/<token>` sends the same event to a real receiver |
+| Process layout | The script starts the API and worker in one process with `PROCESS_ROLE=all`; it does not require a separately running server |
+| Setup | The script provisions a fresh demo user and API key directly, then uses the documented HTTP routes for endpoint creation and ingestion |
+| Event | Type `demo.created`; payload text carries deliberate whitespace to prove byte-exact delivery |
+| Verification | Waits for the attempt row, prints delivery status and attempt classification, and fails the process when the target does not return `2xx` |
+| Local mode | Also asserts the receiver saw `POST`, `application/json`, the event UUID header, and the exact payload text |
+| Cleanup | Closes the worker, API, and local receiver even when the demo fails |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Full-path integration test | `npx vitest run tests/integration/full-path.test.ts` | ✅ 1 file, 1 test passed |
+| Full-path assertions | Test checked `202` ingestion, one delivery, exact `raw_payload` and `X-Webhook-Event-Id` at the receiver, attempt `success`/`200`, delivery `success`/`attempt_count = 1`, and stored event type and payload | ✅ Passed |
+| Self-contained demo | `npm run demo` (loopback receiver) | ✅ Printed `success`, HTTP `200`, attempts `1`; receiver body and header matched |
+| External demo | `npm run demo -- --url https://webhook.site/<token>`, then read the token's requests | ✅ `webhook.site` recorded one `POST` with event UUID `X-Webhook-Event-Id`, `content-type: application/json`, and the exact payload text; delivery `success`, HTTP `200` |
+| Unknown `--url` protocol | Script rejects anything other than absolute `http` or `https` | ✅ Covered by input validation |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 19 files, 205 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Run the demo with a local receiver | `npm run demo` |
+| Run the demo against webhook.site | `npm run demo -- --url https://webhook.site/<token>` |
+| Show demo help | `npm run demo -- --help` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Scope | This slice adds verification and a demo only; it does not change the M1 delivery behavior. Retries, signatures, and SSRF checks remain M2–M3. |
+| Demo data | The demo leaves its user, endpoint, event, delivery, and attempt in the development database so the result can be inspected. Use `--email` with a new address when repeating it. |
+| Local target | The demo enables `ALLOW_INSECURE_HTTP` only for an `http` target, so the loopback receiver works without weakening the default endpoint policy for `https` targets. |
+| Docker dependency | PostgreSQL and Redis from `Infra/docker-compose.yml` must be running; the demo uses the same `BackEnd/.env` configuration as the application. |
+| npm script | D37 was extended with `demo`; the five required scripts are unchanged. |
+| Next task | M2.1 — Retry scheduler. |
