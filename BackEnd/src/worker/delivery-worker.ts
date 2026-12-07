@@ -14,6 +14,8 @@ export interface StartDeliveryWorkerOptions {
   concurrency: number;
   /** Override for tests; production always uses the 10-second default. */
   requestTimeoutMs?: number;
+  /** Override for tests; production uses Math.random for full jitter (D26). */
+  retryRandom?: () => number;
 }
 
 export interface RunningDeliveryWorker {
@@ -33,6 +35,9 @@ export async function startDeliveryWorker(
     ...(options.requestTimeoutMs === undefined
       ? {}
       : { requestTimeoutMs: options.requestTimeoutMs }),
+    ...(options.retryRandom === undefined
+      ? {}
+      : { retryRandom: options.retryRandom }),
   });
 
   const worker = new Worker<DeliveryJobData>(DELIVERY_QUEUE_NAME, processor, {

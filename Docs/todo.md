@@ -668,3 +668,75 @@
 | Docker dependency | PostgreSQL and Redis from `Infra/docker-compose.yml` must be running; the demo uses the same `BackEnd/.env` configuration as the application. |
 | npm script | D37 was extended with `demo`; the five required scripts are unchanged. |
 | Next task | M2.1 — Retry scheduler. |
+
+---
+
+## M2.1 — Retry scheduler
+
+*Goal:* Retry transient delivery failures without adding a second BullMQ job, using delayed execution with the documented five-attempt budget and full-jitter backoff.
+
+*Done when:* A failing target produces the expected attempt count and delays.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Retry policy module | `MAX_DELIVERY_ATTEMPTS = 5`, base delays `1s/2s/4s/8s`, and full jitter with an injectable random source (D10/D26) | `BackEnd/src/worker/retry-policy.ts` |
+| 2 | Retry scheduling in the processor | A retryable failure before attempt 5 commits `retrying` and `next_attempt_at`, then moves the same BullMQ job to delayed and throws `DelayedError`; success and terminal results commit `success`/`failed` and clear `next_attempt_at` (D10/D11/D15/D26) | `BackEnd/src/worker/delivery-processor.ts` |
+| 3 | Worker option plumbing | `retryRandom` is accepted by the worker so tests can pin the jitter schedule | `BackEnd/src/worker/delivery-worker.ts` |
+| 4 | Retry policy unit tests | Budget, delay slots, full-jitter bounds, and out-of-range attempts | `BackEnd/tests/worker/retry-policy.test.ts` |
+| 5 | Processor unit tests | Stubbed persistence proves a retry moves the same job to delayed, attempt 5 stops, and terminal errors do not reschedule | `BackEnd/tests/worker/delivery-processor.test.ts` |
+| 6 | Worker retry tests | First retry keeps the same delayed job; five retryable failures exhaust to `failed`; terminal errors never retry; a timeout is retryable | `BackEnd/tests/worker/delivery-worker.test.ts` |
+| 7 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Retry contract
+
+| Item | Behavior |
+|------|----------|
+| Job identity | One BullMQ job per delivery, `jobId = delivery.id`, job name `deliver`, data `{ deliveryId }` (D15) |
+| Retry budget | Five total attempts per delivery: the initial request plus four retries (D10/D26) |
+| Delay slots | Wait after a failed attempt: attempt 1 → up to 1s, attempt 2 → up to 2s, attempt 3 → up to 4s, attempt 4 → up to 8s (D26) |
+| Full jitter | Each delay is uniform between 0 and its base delay; `Math.random` in production is replaceable in tests (D26) |
+| Retryable results | `408`, `425`, `429`, `5xx`, network errors, and timeouts (D11) |
+| Terminal results | Any other status, including every `3xx`, records `failed` immediately with no retry (D11) |
+| Success | A `2xx` records `success`, `attempt_count` increments, and `next_attempt_at` is cleared |
+| Retrying | A retryable failure before attempt 5 records `retrying`, increments `attempt_count`, and sets `next_attempt_at` from the jittered delay |
+| Exhaustion | A retryable failure on attempt 5 records `failed` and stops; there is no sixth attempt (D26) |
+| Reschedule mechanism | The processor calls `job.moveToDelayed(nextAttemptAt, token)` on the current job and throws `DelayedError`; no second job is added (D15) |
+| Attempt number | Assigned in the result transaction as `attempt_count + 1`; BullMQ's `attemptsMade` is never used (D15/D26) |
+| Timeout | Each HTTP request keeps the 10-second delivery deadline (D10/D25) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Retry delay and scheduling policy | Ran the retry-policy, delivery-processor, and classifier tests with a database-free Vitest config during this slice | ✅ 3 files, 34 tests passed |
+| First retry keeps one delayed job | Worker test with an always-`500` receiver and pinned jitter; checked attempt 1, `retrying`, future `next_attempt_at`, and the same `jobId` in a delayed state | ✅ Passed |
+| Five attempts then failed | Worker test with an always-`503` receiver and zero jitter; expected attempt numbers 1–5, all retryable, then `failed`/`attempt_count = 5`/null `next_attempt_at` | ✅ Passed |
+| Terminal errors do not retry | Worker test with a `404` receiver; expected one attempt and `failed` | ✅ Passed |
+| Timeout remains retryable | Worker test with a 75 ms override; expected `error_code = timeout` and `retrying` | ✅ Passed |
+| Existing success path | Full-path integration test checked the delivered payload, attempt, and `success` state | ✅ Passed |
+| Full suite | `npm test` with `REDIS_URL=redis://localhost:6379/1` to avoid the running dev worker | ✅ 21 files, 212 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Run tests beside a dev worker | `$env:REDIS_URL='redis://localhost:6379/1'; npm test` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Scope split | This slice schedules retries and records `retrying`/`next_attempt_at`. The D15 atomic claim, claim lease, and claim-token result lock remain M2.2. |
+| Same-job retries | `moveToDelayed` plus `DelayedError` keeps `jobId = delivery.id` stable for every attempt, as D15 requires; a retry never enqueues a second job. |
+| Commit before delay | The transaction commits the attempt, status, and `next_attempt_at` before the job is moved. If the process crashes between the two, the M2.4 sweeper can recover from the committed row. |
+| Concurrent jobs | Duplicate jobs are still collapsed by the deterministic `jobId`; the atomic claim that protects overlapping leases is M2.2. |
+| Timer ownership | BullMQ owns the delay; the database remains the audit source of truth (D10/D26). |
+| Delay testability | `retryRandom` exists only for deterministic tests. Production always uses `Math.random`; zero jitter makes the exhaustion test fast without changing the delay slots under test. |
+| Redis isolation | A running `npm run dev` worker consumes from the same `webhook-deliveries` queue and steals test jobs, so the suite must run without one or against a separate Redis database (`REDIS_URL=redis://localhost:6379/1`). |
+| Next task | M2.2 — Status machine. |
