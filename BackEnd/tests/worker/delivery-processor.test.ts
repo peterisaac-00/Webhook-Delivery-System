@@ -1,66 +1,327 @@
-import { DelayedError, type Job } from "bullmq";
-import { describe, expect, it, vi } from "vitest";
+import { randomBytes, randomUUID } from "node:crypto";
 
-import type { PrismaClient } from "../../src/generated/prisma/client";
+import { DelayedError, type Job } from "bullmq";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createPrismaClient } from "../../src/db/client";
+import {
+  encryptSigningSecret,
+  generateSigningSecret,
+} from "../../src/endpoints/signing-secret";
 import type { DeliveryJobData } from "../../src/queue/delivery-queue";
-import { createDeliveryProcessor } from "../../src/worker/delivery-processor";
+import { createDeliveryProcessor, DELIVERY_CLAIM_LEASE_SECONDS } from "../../src/worker/delivery-processor";
 import { startHttpReceiver } from "../support/http-receiver";
 
-const DELIVERY_ID = "6f1d1f3e-6f5a-4c2e-8d1b-2f7f3a9c0b11";
+const prisma = createPrismaClient();
+const RAW_PAYLOAD = '{"hello":"world"}';
 
-function createFakePrisma(
-  delivery: { status: string; attemptCount: number },
-  endpointUrl: string,
-) {
-  const attemptCreate = vi.fn(async ({ data }: { data: unknown }) => data);
-  const deliveryUpdate = vi.fn(async ({ data }: { data: unknown }) => data);
-
-  const tx = {
-    delivery: {
-      findUnique: vi.fn(async () => ({
-        status: delivery.status,
-        attemptCount: delivery.attemptCount,
-      })),
-      update: deliveryUpdate,
-    },
-    deliveryAttempt: { create: attemptCreate },
-  };
-
-  const prisma = {
-    delivery: {
-      findUnique: vi.fn(async () => ({
-        id: DELIVERY_ID,
-        status: delivery.status,
-        attemptCount: delivery.attemptCount,
-        event: { id: "event-1", rawPayload: '{"hello":"world"}' },
-        endpoint: { id: "endpoint-1", url: endpointUrl },
-      })),
-    },
-    $transaction: vi.fn(
-      async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx),
-    ),
-  };
-
-  return {
-    prisma: prisma as unknown as PrismaClient,
-    attemptCreate,
-    deliveryUpdate,
-  };
+interface DeliveryOverrides {
+  status?: string;
+  attemptCount?: number;
+  claimToken?: string | null;
+  claimExpiresAt?: Date | null;
+  nextAttemptAt?: Date | null;
 }
 
-function createFakeJob() {
+async function truncateAll(): Promise<void> {
+  await prisma.$executeRawUnsafe(
+    'TRUNCATE TABLE "delivery_attempts", "deliveries", "events", "endpoints", "api_keys", "users" RESTART IDENTITY CASCADE',
+  );
+}
+
+beforeEach(async () => {
+  await truncateAll();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+async function createDeliveryFixture(
+  url: string,
+  overrides: DeliveryOverrides = {},
+) {
+  const user = await prisma.user.create({
+    data: { email: `processor-${randomUUID()}@example.com` },
+  });
+
+  const endpoint = await prisma.endpoint.create({
+    data: {
+      userId: user.id,
+      url,
+      eventTypes: ["order.created"],
+      signingSecretCiphertext: encryptSigningSecret(
+        generateSigningSecret(),
+        randomBytes(32),
+      ),
+    },
+  });
+
+  const event = await prisma.event.create({
+    data: {
+      userId: user.id,
+      type: "order.created",
+      payload: { hello: "world" },
+      rawPayload: RAW_PAYLOAD,
+      deliveries: {
+        create: {
+          endpointId: endpoint.id,
+          status: overrides.status ?? "pending",
+          attemptCount: overrides.attemptCount ?? 0,
+          claimToken: overrides.claimToken ?? null,
+          claimExpiresAt: overrides.claimExpiresAt ?? null,
+          nextAttemptAt: overrides.nextAttemptAt ?? null,
+        },
+      },
+    },
+    include: { deliveries: true },
+  });
+
+  const delivery = event.deliveries[0];
+
+  if (delivery === undefined) {
+    throw new Error("The fixture did not create a delivery");
+  }
+
+  return { user, endpoint, event, delivery };
+}
+
+function createJob(deliveryId: string, token = "worker-token") {
   const moveToDelayed = vi.fn(async () => undefined);
   const job = {
-    id: DELIVERY_ID,
-    data: { deliveryId: DELIVERY_ID },
-    token: "worker-token",
+    id: deliveryId,
+    data: { deliveryId },
+    token,
     moveToDelayed,
   } as unknown as Job<DeliveryJobData>;
 
   return { job, moveToDelayed };
 }
 
-describe("delivery processor retry scheduling", () => {
+describe("delivery processor claim and status machine", () => {
+  it("claims a pending delivery, records the attempt, and clears the claim", async () => {
+    const receiver = await startHttpReceiver((_request, response) => {
+      response.writeHead(200, { "Content-Type": "text/plain" });
+      response.end("ok");
+    });
+
+    try {
+      const { delivery } = await createDeliveryFixture(receiver.url);
+      const { job, moveToDelayed } = createJob(delivery.id);
+      const processor = createDeliveryProcessor({ prisma });
+
+      await expect(processor(job)).resolves.toBeUndefined();
+
+      await expect(
+        prisma.deliveryAttempt.findFirstOrThrow({
+          where: { deliveryId: delivery.id },
+          select: { attemptNumber: true, statusCode: true, classification: true },
+        }),
+      ).resolves.toEqual({
+        attemptNumber: 1,
+        statusCode: 200,
+        classification: "success",
+      });
+
+      await expect(
+        prisma.delivery.findUniqueOrThrow({
+          where: { id: delivery.id },
+          select: {
+            status: true,
+            attemptCount: true,
+            claimToken: true,
+            claimExpiresAt: true,
+            nextAttemptAt: true,
+          },
+        }),
+      ).resolves.toEqual({
+        status: "success",
+        attemptCount: 1,
+        claimToken: null,
+        claimExpiresAt: null,
+        nextAttemptAt: null,
+      });
+      expect(moveToDelayed).not.toHaveBeenCalled();
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("does not send while another worker holds a live claim", async () => {
+    const requests: string[] = [];
+    const receiver = await startHttpReceiver((_request, response) => {
+      requests.push("request");
+      response.writeHead(200);
+      response.end("ok");
+    });
+
+    try {
+      const claimExpiresAt = new Date(
+        Date.now() + DELIVERY_CLAIM_LEASE_SECONDS * 1_000,
+      );
+      const { delivery } = await createDeliveryFixture(receiver.url, {
+        claimToken: "other-worker",
+        claimExpiresAt,
+      });
+      const { job, moveToDelayed } = createJob(delivery.id);
+      const processor = createDeliveryProcessor({ prisma });
+
+      await expect(processor(job)).resolves.toBeUndefined();
+
+      expect(requests).toHaveLength(0);
+      expect(moveToDelayed).not.toHaveBeenCalled();
+      await expect(
+        prisma.deliveryAttempt.count({ where: { deliveryId: delivery.id } }),
+      ).resolves.toBe(0);
+
+      await expect(
+        prisma.delivery.findUniqueOrThrow({
+          where: { id: delivery.id },
+          select: { status: true, claimToken: true },
+        }),
+      ).resolves.toEqual({ status: "pending", claimToken: "other-worker" });
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("moves the job back to its future next_attempt_at instead of sending", async () => {
+    const requests: string[] = [];
+    const receiver = await startHttpReceiver((_request, response) => {
+      requests.push("request");
+      response.writeHead(200);
+      response.end("ok");
+    });
+
+    try {
+      const nextAttemptAt = new Date(Date.now() + 10_000);
+      const { delivery } = await createDeliveryFixture(receiver.url, {
+        status: "retrying",
+        attemptCount: 1,
+        nextAttemptAt,
+      });
+      const { job, moveToDelayed } = createJob(delivery.id);
+      const processor = createDeliveryProcessor({ prisma });
+
+      await expect(processor(job)).rejects.toBeInstanceOf(DelayedError);
+
+      expect(requests).toHaveLength(0);
+      expect(moveToDelayed).toHaveBeenCalledWith(
+        nextAttemptAt.getTime(),
+        "worker-token",
+      );
+      await expect(
+        prisma.delivery.findUniqueOrThrow({
+          where: { id: delivery.id },
+          select: { status: true, attemptCount: true, claimToken: true },
+        }),
+      ).resolves.toEqual({
+        status: "retrying",
+        attemptCount: 1,
+        claimToken: null,
+      });
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("lets only one of two concurrent processors send the request", async () => {
+    let received = 0;
+    const receiver = await startHttpReceiver(async (_request, response) => {
+      received += 1;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      response.writeHead(200);
+      response.end("ok");
+    });
+
+    try {
+      const { delivery } = await createDeliveryFixture(receiver.url);
+      const first = createJob(delivery.id, "worker-a");
+      const second = createJob(delivery.id, "worker-b");
+      const processor = createDeliveryProcessor({ prisma });
+
+      await expect(
+        Promise.all([processor(first.job), processor(second.job)]),
+      ).resolves.toEqual([undefined, undefined]);
+
+      expect(received).toBe(1);
+      expect(first.moveToDelayed).not.toHaveBeenCalled();
+      expect(second.moveToDelayed).not.toHaveBeenCalled();
+      await expect(
+        prisma.deliveryAttempt.count({ where: { deliveryId: delivery.id } }),
+      ).resolves.toBe(1);
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("reclaims a delivery whose claim lease has expired", async () => {
+    let received = 0;
+    const receiver = await startHttpReceiver((_request, response) => {
+      received += 1;
+      response.writeHead(200);
+      response.end("ok");
+    });
+
+    try {
+      const { delivery } = await createDeliveryFixture(receiver.url, {
+        claimToken: "stale-worker",
+        claimExpiresAt: new Date(Date.now() - 1_000),
+      });
+      const { job } = createJob(delivery.id);
+      const processor = createDeliveryProcessor({ prisma });
+
+      await expect(processor(job)).resolves.toBeUndefined();
+
+      expect(received).toBe(1);
+      await expect(
+        prisma.deliveryAttempt.count({ where: { deliveryId: delivery.id } }),
+      ).resolves.toBe(1);
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("discards the result when another worker takes the claim during the request", async () => {
+    let deliveryId = "";
+
+    const receiver = await startHttpReceiver(async (_request, response) => {
+      await prisma.delivery.update({
+        where: { id: deliveryId },
+        data: {
+          claimToken: "intruder",
+          claimExpiresAt: new Date(
+            Date.now() + DELIVERY_CLAIM_LEASE_SECONDS * 1_000,
+          ),
+        },
+      });
+      response.writeHead(200);
+      response.end("ok");
+    });
+
+    try {
+      const fixture = await createDeliveryFixture(receiver.url);
+      deliveryId = fixture.delivery.id;
+      const { job, moveToDelayed } = createJob(deliveryId);
+      const processor = createDeliveryProcessor({ prisma });
+
+      await expect(processor(job)).resolves.toBeUndefined();
+
+      expect(moveToDelayed).not.toHaveBeenCalled();
+      await expect(
+        prisma.deliveryAttempt.count({ where: { deliveryId } }),
+      ).resolves.toBe(0);
+      await expect(
+        prisma.delivery.findUniqueOrThrow({
+          where: { id: deliveryId },
+          select: { status: true, claimToken: true },
+        }),
+      ).resolves.toEqual({ status: "pending", claimToken: "intruder" });
+    } finally {
+      await receiver.close();
+    }
+  });
+
   it("moves the same job to delayed after a retryable failure", async () => {
     const receiver = await startHttpReceiver((_request, response) => {
       response.writeHead(500, { "Content-Type": "text/plain" });
@@ -68,11 +329,8 @@ describe("delivery processor retry scheduling", () => {
     });
 
     try {
-      const { prisma, attemptCreate, deliveryUpdate } = createFakePrisma(
-        { status: "pending", attemptCount: 0 },
-        receiver.url,
-      );
-      const { job, moveToDelayed } = createFakeJob();
+      const { delivery } = await createDeliveryFixture(receiver.url);
+      const { job, moveToDelayed } = createJob(delivery.id);
       const processor = createDeliveryProcessor({
         prisma,
         retryRandom: () => 1,
@@ -80,89 +338,24 @@ describe("delivery processor retry scheduling", () => {
 
       await expect(processor(job)).rejects.toBeInstanceOf(DelayedError);
 
-      expect(attemptCreate).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          attemptNumber: 1,
-          statusCode: 500,
-          classification: "retryable",
-        }),
-      });
-
-      const update = deliveryUpdate.mock.calls[0]?.[0] as {
-        data: { status: string; attemptCount: number; nextAttemptAt: Date };
-      };
-
-      expect(update.data.status).toBe("retrying");
-      expect(update.data.attemptCount).toBe(1);
-      expect(update.data.nextAttemptAt).toBeInstanceOf(Date);
-      expect(moveToDelayed).toHaveBeenCalledTimes(1);
-      expect(moveToDelayed).toHaveBeenCalledWith(
-        update.data.nextAttemptAt.getTime(),
-        "worker-token",
-      );
-    } finally {
-      await receiver.close();
-    }
-  });
-
-  it("marks a retryable failure on attempt 5 as failed without rescheduling", async () => {
-    const receiver = await startHttpReceiver((_request, response) => {
-      response.writeHead(503, { "Content-Type": "text/plain" });
-      response.end("unavailable");
-    });
-
-    try {
-      const { prisma, attemptCreate, deliveryUpdate } = createFakePrisma(
-        { status: "retrying", attemptCount: 4 },
-        receiver.url,
-      );
-      const { job, moveToDelayed } = createFakeJob();
-      const processor = createDeliveryProcessor({ prisma });
-
-      await expect(processor(job)).resolves.toBeUndefined();
-
-      expect(attemptCreate).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          attemptNumber: 5,
-          statusCode: 503,
-          classification: "retryable",
-        }),
-      });
-      expect(deliveryUpdate).toHaveBeenCalledWith({
-        where: { id: DELIVERY_ID },
-        data: {
-          status: "failed",
-          attemptCount: 5,
-          nextAttemptAt: null,
+      const retrying = await prisma.delivery.findUniqueOrThrow({
+        where: { id: delivery.id },
+        select: {
+          status: true,
+          attemptCount: true,
+          claimToken: true,
+          nextAttemptAt: true,
         },
       });
-      expect(moveToDelayed).not.toHaveBeenCalled();
-    } finally {
-      await receiver.close();
-    }
-  });
 
-  it("marks a terminal failure as failed without rescheduling", async () => {
-    const receiver = await startHttpReceiver((_request, response) => {
-      response.writeHead(404, { "Content-Type": "text/plain" });
-      response.end("missing");
-    });
-
-    try {
-      const { prisma, deliveryUpdate } = createFakePrisma(
-        { status: "pending", attemptCount: 0 },
-        receiver.url,
+      expect(retrying.status).toBe("retrying");
+      expect(retrying.attemptCount).toBe(1);
+      expect(retrying.claimToken).toBeNull();
+      expect(retrying.nextAttemptAt).not.toBeNull();
+      expect(moveToDelayed).toHaveBeenCalledWith(
+        retrying.nextAttemptAt!.getTime(),
+        "worker-token",
       );
-      const { job, moveToDelayed } = createFakeJob();
-      const processor = createDeliveryProcessor({ prisma });
-
-      await expect(processor(job)).resolves.toBeUndefined();
-
-      expect(deliveryUpdate).toHaveBeenCalledWith({
-        where: { id: DELIVERY_ID },
-        data: { status: "failed", attemptCount: 1, nextAttemptAt: null },
-      });
-      expect(moveToDelayed).not.toHaveBeenCalled();
     } finally {
       await receiver.close();
     }

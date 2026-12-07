@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { DelayedError, type Job } from "bullmq";
 
 import type { PrismaClient } from "../generated/prisma/client.js";
@@ -14,6 +16,9 @@ import {
 
 export { MAX_DELIVERY_ATTEMPTS } from "./retry-policy.js";
 
+/** D15: the claim lease is fixed and never renewed. */
+export const DELIVERY_CLAIM_LEASE_SECONDS = 30;
+
 export interface DeliveryProcessorOptions {
   prisma: PrismaClient;
   /** Override for tests; production always uses the 10-second default. */
@@ -22,8 +27,21 @@ export interface DeliveryProcessorOptions {
   retryRandom?: () => number;
 }
 
-interface RetryOutcome {
-  nextAttemptAt: Date;
+interface ClaimedDeliveryRow {
+  id: string;
+}
+
+interface UnclaimedDeliveryRow {
+  status: string;
+  attempt_count: number;
+  claim_live: boolean;
+  next_in_future: boolean;
+  next_attempt_at: Date | null;
+}
+
+interface LockedDeliveryRow {
+  attempt_count: number;
+  claim_token: string | null;
 }
 
 function readDeliveryId(job: Job<DeliveryJobData>): string {
@@ -37,15 +55,91 @@ function readDeliveryId(job: Job<DeliveryJobData>): string {
 }
 
 /**
- * M2.1 retry scheduler:
- *   load delivery/event/endpoint -> POST the stored raw payload -> record the
- *   attempt -> set `success`, `retrying`, or `failed` -> move the same BullMQ
- *   job to delayed when a retry follows.
+ * D15: claim with one atomic UPDATE. It only succeeds for a pending/retrying
+ * delivery with attempts left whose backoff is due and whose previous claim is
+ * absent or expired. A successful claim never changes the delivery status.
+ */
+async function tryClaimDelivery(
+  prisma: PrismaClient,
+  deliveryId: string,
+  claimToken: string,
+): Promise<boolean> {
+  const rows = await prisma.$queryRaw<ClaimedDeliveryRow[]>`
+    UPDATE "deliveries"
+    SET "claim_token" = ${claimToken},
+        "claim_expires_at" = now() + (${DELIVERY_CLAIM_LEASE_SECONDS} * interval '1 second'),
+        "updated_at" = now()
+    WHERE "id" = ${deliveryId}::uuid
+      AND "status" IN ('pending', 'retrying')
+      AND "attempt_count" < ${MAX_DELIVERY_ATTEMPTS}
+      AND ("next_attempt_at" IS NULL OR "next_attempt_at" <= now())
+      AND ("claim_token" IS NULL OR "claim_expires_at" < now())
+    RETURNING "id"
+  `;
+
+  return rows.length === 1;
+}
+
+/**
+ * A failed claim may mean another worker owns the delivery, the delivery is
+ * terminal/exhausted, or only that the jittered backoff is not due yet. D15
+ * requires delaying the job only for the last case.
+ */
+async function deferUnclaimedDelivery(
+  prisma: PrismaClient,
+  job: Job<DeliveryJobData>,
+  workerToken: string | undefined,
+  deliveryId: string,
+): Promise<void> {
+  const rows = await prisma.$queryRaw<UnclaimedDeliveryRow[]>`
+    SELECT "status",
+           "attempt_count",
+           ("claim_token" IS NOT NULL AND "claim_expires_at" > now()) AS "claim_live",
+           ("next_attempt_at" IS NOT NULL AND "next_attempt_at" > now()) AS "next_in_future",
+           "next_attempt_at"
+    FROM "deliveries"
+    WHERE "id" = ${deliveryId}::uuid
+  `;
+
+  const current = rows[0];
+
+  if (current === undefined || current.claim_live) {
+    return;
+  }
+
+  if (
+    (current.status === "pending" || current.status === "retrying") &&
+    current.attempt_count < MAX_DELIVERY_ATTEMPTS &&
+    current.next_in_future &&
+    current.next_attempt_at !== null
+  ) {
+    await moveJobToDelayed(job, workerToken, current.next_attempt_at.getTime());
+  }
+}
+
+async function moveJobToDelayed(
+  job: Job<DeliveryJobData>,
+  workerToken: string | undefined,
+  timestamp: number,
+): Promise<never> {
+  const token = job.token ?? workerToken;
+
+  if (token === undefined) {
+    throw new Error(`Delivery job ${job.id} has no worker token`);
+  }
+
+  await job.moveToDelayed(timestamp, token);
+  throw new DelayedError();
+}
+
+/**
+ * M2.2 status machine:
+ *   claim atomically -> load event/endpoint -> POST -> lock and verify the claim
+ *   -> insert one attempt -> commit the next status.
  *
- * One job represents one delivery for its whole life (D15); a retry never adds
- * a second job. The D15 atomic claim and result lock arrive in M2.2, so this
- * slice still relies on the deterministic `jobId` to collapse duplicate
- * enqueues.
+ * The database source of truth (D15) means a worker that loses the claim sends
+ * nothing, and a worker whose lease expired during the request discards the
+ * result instead of overwriting the new owner's work.
  */
 export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
   return async (
@@ -53,29 +147,28 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
     workerToken?: string,
   ): Promise<void> => {
     const deliveryId = readDeliveryId(job);
+    const claimToken = randomUUID();
+
+    if (!(await tryClaimDelivery(options.prisma, deliveryId, claimToken))) {
+      await deferUnclaimedDelivery(
+        options.prisma,
+        job,
+        workerToken,
+        deliveryId,
+      );
+      return;
+    }
 
     const delivery = await options.prisma.delivery.findUnique({
       where: { id: deliveryId },
       select: {
-        id: true,
-        status: true,
-        attemptCount: true,
         event: { select: { id: true, rawPayload: true } },
-        endpoint: { select: { id: true, url: true } },
+        endpoint: { select: { url: true } },
       },
     });
 
-    // The event/delivery cascade may have removed the row, or a duplicate job
-    // may arrive after a terminal transition. There is nothing left to do.
+    // The event/delivery cascade may have removed the row after the claim.
     if (delivery === null) {
-      return;
-    }
-
-    if (delivery.status === "success" || delivery.status === "failed") {
-      return;
-    }
-
-    if (delivery.attemptCount >= MAX_DELIVERY_ATTEMPTS) {
       return;
     }
 
@@ -104,81 +197,73 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
       classification = "retryable";
     }
 
-    // D15: the attempt number is assigned from the database in the result
-    // transaction as attempt_count + 1, never from BullMQ's attempt counter.
-    // The transaction also decides whether the delivery retries, so the status
-    // and `next_attempt_at` always describe the attempt just recorded.
-    const retryOutcome = await options.prisma.$transaction(
-      async (tx): Promise<RetryOutcome | null> => {
-        const current = await tx.delivery.findUnique({
-          where: { id: deliveryId },
-          select: { status: true, attemptCount: true },
-        });
+    // D15: lock the row, verify this worker still owns the claim, then assign
+    // the attempt number from the database as attempt_count + 1. The attempt and
+    // the next status commit together, and the claim is cleared with them.
+    const retryAt = await options.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<LockedDeliveryRow[]>`
+        SELECT "attempt_count", "claim_token"
+        FROM "deliveries"
+        WHERE "id" = ${deliveryId}::uuid
+        FOR UPDATE
+      `;
 
-        if (
-          current === null ||
-          current.status === "success" ||
-          current.status === "failed" ||
-          current.attemptCount >= MAX_DELIVERY_ATTEMPTS
-        ) {
-          return null;
-        }
+      const current = rows[0];
 
-        const attemptNumber = current.attemptCount + 1;
-        const willRetry =
-          classification === "retryable" &&
-          attemptNumber < MAX_DELIVERY_ATTEMPTS;
-        const retryDelayMs = willRetry
-          ? computeRetryDelayMs(attemptNumber, options.retryRandom)
-          : null;
-        const nextAttemptAt =
-          retryDelayMs === null ? null : new Date(Date.now() + retryDelayMs);
-        const nextStatus =
-          classification === "success"
-            ? "success"
-            : willRetry
-              ? "retrying"
-              : "failed";
+      if (
+        current === undefined ||
+        current.claim_token !== claimToken ||
+        current.attempt_count >= MAX_DELIVERY_ATTEMPTS
+      ) {
+        return null;
+      }
 
-        await tx.deliveryAttempt.create({
-          data: {
-            deliveryId,
-            attemptNumber,
-            statusCode,
-            responseBody,
-            error,
-            errorCode,
-            classification,
-          },
-        });
+      const attemptNumber = current.attempt_count + 1;
+      const willRetry =
+        classification === "retryable" &&
+        attemptNumber < MAX_DELIVERY_ATTEMPTS;
+      const retryDelayMs = willRetry
+        ? computeRetryDelayMs(attemptNumber, options.retryRandom)
+        : null;
+      const nextAttemptAt =
+        retryDelayMs === null ? null : new Date(Date.now() + retryDelayMs);
+      const nextStatus =
+        classification === "success"
+          ? "success"
+          : willRetry
+            ? "retrying"
+            : "failed";
 
-        await tx.delivery.update({
-          where: { id: deliveryId },
-          data: {
-            status: nextStatus,
-            attemptCount: attemptNumber,
-            nextAttemptAt,
-          },
-        });
+      await tx.deliveryAttempt.create({
+        data: {
+          deliveryId,
+          attemptNumber,
+          statusCode,
+          responseBody,
+          error,
+          errorCode,
+          classification,
+        },
+      });
 
-        return nextAttemptAt === null ? null : { nextAttemptAt };
-      },
-    );
+      await tx.delivery.update({
+        where: { id: deliveryId },
+        data: {
+          status: nextStatus,
+          attemptCount: attemptNumber,
+          nextAttemptAt,
+          claimToken: null,
+          claimExpiresAt: null,
+        },
+      });
 
-    if (retryOutcome === null) {
-      return;
+      return nextAttemptAt;
+    });
+
+    if (retryAt !== null) {
+      // D15: the result is committed before the job moves; a crash between the
+      // two is recovered by the M2.4 sweeper from `next_attempt_at`.
+      await moveJobToDelayed(job, workerToken, retryAt.getTime());
     }
-
-    // D15: keep the same job and let BullMQ own the delay. The database commit
-    // above already records `next_attempt_at`, so a crash before this move is
-    // still recoverable by the M2.4 sweeper.
-    const token = job.token ?? workerToken;
-
-    if (token === undefined) {
-      throw new Error(`Delivery job ${job.id} has no worker token`);
-    }
-
-    await job.moveToDelayed(retryOutcome.nextAttemptAt.getTime(), token);
-    throw new DelayedError();
   };
 }

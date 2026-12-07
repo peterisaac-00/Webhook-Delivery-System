@@ -685,7 +685,7 @@
 | 2 | Retry scheduling in the processor | A retryable failure before attempt 5 commits `retrying` and `next_attempt_at`, then moves the same BullMQ job to delayed and throws `DelayedError`; success and terminal results commit `success`/`failed` and clear `next_attempt_at` (D10/D11/D15/D26) | `BackEnd/src/worker/delivery-processor.ts` |
 | 3 | Worker option plumbing | `retryRandom` is accepted by the worker so tests can pin the jitter schedule | `BackEnd/src/worker/delivery-worker.ts` |
 | 4 | Retry policy unit tests | Budget, delay slots, full-jitter bounds, and out-of-range attempts | `BackEnd/tests/worker/retry-policy.test.ts` |
-| 5 | Processor unit tests | Stubbed persistence proves a retry moves the same job to delayed, attempt 5 stops, and terminal errors do not reschedule | `BackEnd/tests/worker/delivery-processor.test.ts` |
+| 5 | Processor tests | Retry scheduling and status transitions; M2.2 later replaced the stubbed persistence with real-database claim tests | `BackEnd/tests/worker/delivery-processor.test.ts` |
 | 6 | Worker retry tests | First retry keeps the same delayed job; five retryable failures exhaust to `failed`; terminal errors never retry; a timeout is retryable | `BackEnd/tests/worker/delivery-worker.test.ts` |
 | 7 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
 
@@ -710,7 +710,7 @@
 
 | Criterion | Verification performed | Result |
 |-----------|------------------------|--------|
-| Retry delay and scheduling policy | Ran the retry-policy, delivery-processor, and classifier tests with a database-free Vitest config during this slice | ✅ 3 files, 34 tests passed |
+| Retry delay and scheduling policy | Ran the retry-policy, delivery-processor, and classifier tests with a database-free Vitest config during this slice (the processor tests moved to the real database in M2.2) | ✅ 3 files, 34 tests passed |
 | First retry keeps one delayed job | Worker test with an always-`500` receiver and pinned jitter; checked attempt 1, `retrying`, future `next_attempt_at`, and the same `jobId` in a delayed state | ✅ Passed |
 | Five attempts then failed | Worker test with an always-`503` receiver and zero jitter; expected attempt numbers 1–5, all retryable, then `failed`/`attempt_count = 5`/null `next_attempt_at` | ✅ Passed |
 | Terminal errors do not retry | Worker test with a `404` receiver; expected one attempt and `failed` | ✅ Passed |
@@ -740,3 +740,81 @@
 | Delay testability | `retryRandom` exists only for deterministic tests. Production always uses `Math.random`; zero jitter makes the exhaustion test fast without changing the delay slots under test. |
 | Redis isolation | A running `npm run dev` worker consumes from the same `webhook-deliveries` queue and steals test jobs, so the suite must run without one or against a separate Redis database (`REDIS_URL=redis://localhost:6379/1`). |
 | Next task | M2.2 — Status machine. |
+
+---
+
+## M2.2 — Status machine
+
+*Goal:* Make delivery execution safe under duplicate and concurrent jobs by claiming each delivery atomically, assigning attempt numbers from the database, and committing the attempt with its next status under a row lock.
+
+*Done when:* Delivery status always matches its attempt history; concurrent workers do not execute the same delivery while a claim is live, and attempt numbers are unique.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Atomic claim | One `UPDATE ... RETURNING` claims a delivery only when it is `pending`/`retrying`, has attempts left, its backoff is due, and any previous claim is absent or expired; the claim sets a fresh token, a 30-second lease, and `updated_at` without changing status (D15) | `BackEnd/src/worker/delivery-processor.ts` |
+| 2 | Status machine | `success` for `2xx`; `retrying` plus jittered `next_attempt_at` for a retryable failure before attempt 5; `failed` for a terminal result or a failed attempt 5 (D11/D15/D26) | `BackEnd/src/worker/delivery-processor.ts` |
+| 3 | Result transaction | Locks the delivery row with `SELECT ... FOR UPDATE`, verifies the claim token, assigns `attempt_count + 1`, inserts the attempt, and commits status, count, `next_attempt_at`, and claim clearing together (D15) | `BackEnd/src/worker/delivery-processor.ts` |
+| 4 | Failed-claim handling | A live claim, terminal status, or exhausted attempts completes the job with no side effects; a future `next_attempt_at` moves the same job to delayed until that time (D15) | `BackEnd/src/worker/delivery-processor.ts` |
+| 5 | Processor tests | Real-database tests for claim success, live-claim suppression, backoff deferral, concurrent processors, expired-lease reclaim, claim takeover during a request, and retry scheduling | `BackEnd/tests/worker/delivery-processor.test.ts` |
+| 6 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Status-machine contract
+
+| Item | Behavior |
+|------|----------|
+| Claim predicate | `status IN ('pending','retrying')` AND `attempt_count < 5` AND (`next_attempt_at IS NULL` OR due) AND (`claim_token IS NULL` OR lease expired) (D15) |
+| Claim write | Sets a fresh `claim_token`, `claim_expires_at = now() + 30 seconds`, and `updated_at = now()` in one atomic UPDATE |
+| Claim status | Claiming never changes the delivery status (D15) |
+| Claim lease | Fixed at 30 seconds and never renewed; the 10-second HTTP timeout plus local work fits inside it (D15) |
+| Failed claim | Writes no attempt and changes no status; the worker completes unless the only blocker is a future `next_attempt_at` (D15) |
+| Backoff deferral | When the backoff is not due, the same job moves to delayed until `next_attempt_at` (D15) |
+| Attempt number | Assigned only in the result transaction after the request, as `attempt_count + 1`, and protected by the unique `(delivery_id, attempt_number)` constraint (D15) |
+| Result lock | The result transaction locks the delivery row and verifies the claim token before inserting the attempt (D15) |
+| Token mismatch | The result is discarded without writing an attempt or changing the delivery, because another worker now owns it (D15) |
+| Commit contents | Attempt row plus status, `attempt_count`, `updated_at`, optional `next_attempt_at`, and cleared `claim_token`/`claim_expires_at` (D15) |
+| Success | A `2xx` records `success` and clears `next_attempt_at` |
+| Retrying | A retryable failure before attempt 5 records `retrying` and the jittered `next_attempt_at` |
+| Failed | A terminal result or a retryable failure on attempt 5 records `failed` |
+| Concurrency | Concurrent workers cannot send the same delivery while a claim is live; the loser completes with no side effects |
+| Lease expiry | A crashed worker's lease expires and the recovered job may claim again; delivery remains at-least-once (D15) |
+| Terminal states | `success` and `failed` are never claimable (D15) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Claim and successful attempt | Processor test claimed a pending delivery, received `200`, recorded attempt 1, set `success`, and cleared claim fields | ✅ Passed |
+| Live claim blocks execution | Processor test with another worker's unexpired claim sent no request, wrote no attempt, and left the delivery unchanged | ✅ Passed |
+| Backoff deferral | Processor test with a future `next_attempt_at` sent nothing and moved the job to delayed at that timestamp | ✅ Passed |
+| Concurrent processors | Two processors raced for one delivery against a slow receiver; exactly one request and one attempt were recorded | ✅ Passed |
+| Expired lease reclaim | Processor test with an expired claim sent the request and recorded the attempt | ✅ Passed |
+| Claim takeover | The receiver replaced the claim token mid-request; the result transaction discarded the result with no attempt written | ✅ Passed |
+| Retry scheduling preserved | A `500` recorded attempt 1 as `retrying` and moved the same job to delayed with the committed `next_attempt_at` | ✅ Passed |
+| Attempt numbers | Retry tests produced contiguous, unique attempt numbers 1–5 | ✅ Passed |
+| Full suite | `npm test` with `REDIS_URL=redis://localhost:6379/1` to avoid the running dev worker | ✅ 21 files, 216 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Run tests beside a dev worker | `$env:REDIS_URL='redis://localhost:6379/1'; npm test` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Claim implementation | The claim is a single raw PostgreSQL `UPDATE ... RETURNING`, so eligibility, the token, and the lease are decided atomically without a read-then-write race. |
+| Result lock | The result transaction starts with `SELECT ... FOR UPDATE`; Prisma then inserts the attempt and updates the delivery in the same transaction. |
+| Database clock | Claim and deferral decisions compare `next_attempt_at` and `claim_expires_at` with `now()` in SQL; the jittered delay itself is computed in Node. |
+| Claim clearing | The result commit sets both claim fields to null, satisfying the paired-claim check constraint. |
+| Crash window | A crash after the HTTP request but before the result commit leaves the claim to expire; the job can run again and reuse the same attempt number, so numbers stay contiguous. |
+| Duplicate jobs | A duplicate job loses the atomic claim and completes without side effects, or is moved back to the committed `next_attempt_at`. |
+| At-least-once | A worker whose lease expires during a request can still deliver the HTTP request; the result is discarded, so the delivery can happen twice. Receivers deduplicate by event ID (D15). |
+| Out of scope | The 60-second sweeper (M2.4), manual retry (M2.5), and failure-test matrix (M2.6) remain open. |
+| Next task | M2.3 — Failed state and DLQ. |
