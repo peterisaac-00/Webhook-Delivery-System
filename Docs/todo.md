@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M1 — Functional Skeleton (complete); next: M2 — Reliability
+## Current milestone: M2 — Reliability (in progress); next: M2.4 — Sweeper
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -818,3 +818,86 @@
 | At-least-once | A worker whose lease expires during a request can still deliver the HTTP request; the result is discarded, so the delivery can happen twice. Receivers deduplicate by event ID (D15). |
 | Out of scope | The 60-second sweeper (M2.4), manual retry (M2.5), and failure-test matrix (M2.6) remain open. |
 | Next task | M2.3 — Failed state and DLQ. |
+
+---
+
+## M2.3 — Failed state and DLQ
+
+*Goal:* Treat `failed` as a terminal state and the Dead Letter Queue, with no separate table, and expose the minimal delivery and attempt reads needed to inspect it.
+
+*Done when:* An exhausted delivery is `failed` with 5 attempts and is readable.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Delivery ID validation | Zod UUID parsing for the path parameter; a malformed ID reports `validation_error` with the `id` issue path (D29) | `BackEnd/src/deliveries/read-delivery.ts` |
+| 2 | Delivery representation | D34 detail shape: `id`, `event_id`, `endpoint_id`, `status`, `attempt_count`, `created_at`, `updated_at`; claim and ownership fields stay internal | `BackEnd/src/deliveries/read-delivery.ts` |
+| 3 | Attempt representation | D34 attempt shape: `id`, `delivery_id`, `attempt_number`, `status_code`, `response_body`, `error`, `classification`, `created_at` | `BackEnd/src/deliveries/read-delivery.ts` |
+| 4 | Delivery detail route | `GET /api/v1/deliveries/:id`, owner-scoped through the event and the endpoint; non-owned and unknown IDs return `404 not_found` (D7/D18) | `BackEnd/src/http/deliveries.ts` |
+| 5 | Attempts view | `GET /api/v1/deliveries/:id/attempts` using the D34 list envelope and the D17 default window/order | `BackEnd/src/http/deliveries.ts` |
+| 6 | Route wiring | Mounts both reads behind the existing `/deliveries` user-auth guard; the list route remains M4.2 | `BackEnd/src/http/router.ts` |
+| 7 | Terminal-failed test | Proves a `failed` delivery is never claimed, sends no request, and writes no new attempt | `BackEnd/tests/worker/delivery-processor.test.ts` |
+| 8 | API tests | Failed delivery with five attempts, in-flight status, empty attempts, cross-user and cross-owner 404, unknown ID, malformed ID, and auth | `BackEnd/tests/http/deliveries.test.ts` |
+| 9 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Read contract
+
+| Item | Behavior |
+|------|----------|
+| DLQ | A delivery with `failed` status is the DLQ; no separate table, endpoint, or status is added (D20) |
+| Terminal state | `failed` and `success` are never claimable; the claim predicate keeps accepting only `pending` and `retrying` (D15) |
+| Detail route | `GET /api/v1/deliveries/:id` returns `200` with the D34 delivery representation |
+| Attempts route | `GET /api/v1/deliveries/:id/attempts` returns `200` with `{ data, pagination: { limit, offset, total } }` (D17/D34) |
+| Attempt window | Defaults to `limit 20`, `offset 0` until M4.2 adds query parsing; a delivery can have at most 5 attempts |
+| Attempt order | `created_at DESC, id DESC`, matching D17 |
+| Ownership | Both reads require the delivery's event and endpoint to belong to the authenticated user (D7) |
+| Non-owned and unknown | Both return `404 not_found` with the same generic message (D18) |
+| Malformed ID | Returns `400 validation_error` with a details issue whose path is `id` (D29) |
+| Authentication | Missing or invalid user keys return `401 unauthorized` through the existing route guard |
+| Excluded fields | `user_id`, claim fields, `next_attempt_at`, `error_code`, and secret columns are not returned (D34) |
+| Read-only | This slice adds no retry (`POST /deliveries/:id/retry`, M2.5) and no delivery list or filters (M4.2) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Exhausted delivery is readable | API test created a `failed` delivery with `attempt_count = 5` and five attempt rows, then requested the detail route | ✅ `200` with `status = failed` and `attempt_count = 5` |
+| Attempt history is readable | Requested the attempts route for the same delivery | ✅ Five attempts with numbers 5–1 and total 5 |
+| Attempt ordering follows D17 | Compared the returned attempt numbers | ✅ `[5, 4, 3, 2, 1]` |
+| Response shapes match D34 | Asserted the exact key sets and values of the delivery and attempt bodies | ✅ No ownership, claim, `next_attempt_at`, or `error_code` fields |
+| In-flight status | Read a `retrying` delivery with `attempt_count = 2` | ✅ `status = retrying`, `attempt_count = 2` |
+| Empty attempts view | Read a delivery that had never been attempted | ✅ `data: []`, `pagination.total = 0` |
+| Cross-user reads are hidden | Requested both routes with another user's key | ✅ Both `404 not_found` |
+| Endpoint ownership is checked | Built a delivery whose event belonged to the caller but whose endpoint belonged to another user | ✅ `404 not_found` |
+| Unknown ID | Requested a random UUID | ✅ Both routes `404 not_found` |
+| Malformed ID | Requested `not-a-uuid` on both routes | ✅ Both `400 validation_error` with the `id` issue path |
+| Auth required | Requested both routes without a key | ✅ Both `401 unauthorized` |
+| Failed is terminal | Processor test ran a job for a `failed` delivery with five attempts | ✅ No request, no attempt, no delay, status unchanged |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 22 files, 225 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Run tests beside a dev worker | `$env:REDIS_URL='redis://localhost:6379/1'; npm test` |
+| Read a delivery | `GET /api/v1/deliveries/<delivery-id>` with `Authorization: Bearer <user-key>` |
+| Read its attempts | `GET /api/v1/deliveries/<delivery-id>/attempts` with `Authorization: Bearer <user-key>` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| No schema change | The DLQ is the existing `failed` status, so this slice added no migration, table, column, or index (D20). |
+| Worker unchanged | Retry exhaustion and terminal classification already write `failed` in M2.2. This slice verifies that a failed row is never claimable rather than changing the processor. |
+| Ordering | Attempts follow D17 (`created_at DESC, id DESC`); the attempt number remains visible so the history can be read in either direction. |
+| `error_code` | The column is still recorded on every attempt, but D34's attempt representation does not include it, so the response omits it. |
+| Pagination | The response uses the documented list envelope now; query parsing, filters, and the delivery list route arrive in M4.2. Because the retry budget caps a delivery at five attempts, the default window shows the whole history. |
+| Ownership | Checking both the event and the endpoint matches D7 and prevents a reading path from trusting only one side of the relation. |
+| Path validation | A malformed UUID is a request-validation failure (`400`), while a well-formed UUID that does not resolve for the caller is a missing resource (`404`). |
+| Scope | Manual retry, the sweeper, and the failure-test matrix remain M2.4–M2.6; the full delivery list and query pagination remain M4.2. |
+| Next task | M2.4 — Sweeper. |

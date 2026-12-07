@@ -185,6 +185,40 @@ describe("delivery processor claim and status machine", () => {
     }
   });
 
+  it("treats a failed delivery as terminal and never claims it again", async () => {
+    const requests: string[] = [];
+    const receiver = await startHttpReceiver((_request, response) => {
+      requests.push("request");
+      response.writeHead(200);
+      response.end("ok");
+    });
+
+    try {
+      const { delivery } = await createDeliveryFixture(receiver.url, {
+        status: "failed",
+        attemptCount: 5,
+      });
+      const { job, moveToDelayed } = createJob(delivery.id);
+      const processor = createDeliveryProcessor({ prisma });
+
+      await expect(processor(job)).resolves.toBeUndefined();
+
+      expect(requests).toHaveLength(0);
+      expect(moveToDelayed).not.toHaveBeenCalled();
+      await expect(
+        prisma.deliveryAttempt.count({ where: { deliveryId: delivery.id } }),
+      ).resolves.toBe(0);
+      await expect(
+        prisma.delivery.findUniqueOrThrow({
+          where: { id: delivery.id },
+          select: { status: true, attemptCount: true },
+        }),
+      ).resolves.toEqual({ status: "failed", attemptCount: 5 });
+    } finally {
+      await receiver.close();
+    }
+  });
+
   it("moves the job back to its future next_attempt_at instead of sending", async () => {
     const requests: string[] = [];
     const receiver = await startHttpReceiver((_request, response) => {

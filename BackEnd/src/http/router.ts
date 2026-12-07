@@ -4,12 +4,18 @@ import {
   createBootstrapAuthMiddleware,
   createUserAuthMiddleware,
 } from "./auth.js";
+import {
+  createDeliveryAttemptsHandler,
+  createDeliveryDetailHandler,
+  type DeliveryRoutesOptions,
+} from "./deliveries.js";
 import { createEndpointHandler, type EndpointRoutesOptions } from "./endpoints.js";
 import { createEventHandler, type EventRoutesOptions } from "./events.js";
 
 export interface ApiRouterOptions
   extends EndpointRoutesOptions,
-    EventRoutesOptions {
+    EventRoutesOptions,
+    DeliveryRoutesOptions {
   bootstrapApiKey: string;
 }
 
@@ -35,6 +41,14 @@ export function createApiRouter(options: ApiRouterOptions): Router {
 
   router.post("/endpoints", createEndpointHandler(options));
   router.post("/events", createEventHandler(options));
+
+  // M2.3: the failed delivery is the DLQ, so a terminal delivery and its
+  // attempts must be readable. The list route is completed in M4.2.
+  router.get("/deliveries/:id", createDeliveryDetailHandler(options));
+  router.get(
+    "/deliveries/:id/attempts",
+    createDeliveryAttemptsHandler(options),
+  );
 
   return router;
 }
