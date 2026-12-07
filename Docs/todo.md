@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M2 — Reliability (in progress); next: M2.4 — Sweeper
+## Current milestone: M2 — Reliability (in progress); next: M2.5 — Manual retry
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -901,3 +901,86 @@
 | Path validation | A malformed UUID is a request-validation failure (`400`), while a well-formed UUID that does not resolve for the caller is a missing resource (`404`). |
 | Scope | Manual retry, the sweeper, and the failure-test matrix remain M2.4–M2.6; the full delivery list and query pagination remain M4.2. |
 | Next task | M2.4 — Sweeper. |
+
+---
+
+## M2.4 — Sweeper
+
+*Goal:* Recover committed deliveries whose BullMQ job never reached Redis or was lost, without creating duplicate jobs for deliveries that still have one.
+
+*Done when:* Killing Redis or the queue after commit is recovered by the sweeper without duplicate jobs.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Sweep selection | Selects `pending`/`retrying` deliveries with attempts left, `updated_at` older than 60 seconds, and no live claim (D15) | `BackEnd/src/worker/delivery-sweeper.ts` |
+| 2 | Existing-job suppression | Treats `waiting`, `delayed`, `active`, `prioritized`, and `waiting-children` as proof that a job exists and skips the delivery | `BackEnd/src/worker/delivery-sweeper.ts` |
+| 3 | Terminal-job replacement | Removes `completed`, `failed`, and `unknown` job records before re-adding the deterministic `jobId` | `BackEnd/src/worker/delivery-sweeper.ts` |
+| 4 | Backoff preservation | Re-adds a delivery with its remaining `next_attempt_at` delay instead of resetting the retry | `BackEnd/src/worker/delivery-sweeper.ts` |
+| 5 | Periodic loop | Runs every 60 seconds, skips overlapping passes, unrefs the timer, and awaits an in-flight pass on close | `BackEnd/src/worker/delivery-sweeper.ts` |
+| 6 | Runtime wiring | Starts the sweeper in the `worker` and `all` roles; `api` stays producer-only. Worker-only mode owns a queue connection for the sweeper | `BackEnd/src/runtime.ts` |
+| 7 | Sweeper tests | Real PostgreSQL/Redis recovery plus fake-queue state matrices and the periodic loop | `BackEnd/tests/worker/delivery-sweeper.test.ts` |
+| 8 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Sweeper contract
+
+| Item | Behavior |
+|------|----------|
+| Interval | One pass every 60 seconds (D15) |
+| Candidate rows | `status IN ('pending','retrying')` AND `attempt_count < 5` AND `updated_at < now() - 60 seconds` AND the claim lease is null or expired |
+| Existing jobs | `waiting`, `delayed`, `active`, `prioritized`, and `waiting-children` suppress re-enqueue |
+| Paused queue | Jobs stay in `waiting`, which suppresses re-enqueue |
+| Terminal jobs | `completed`, `failed`, and `unknown`/missing do not suppress; existing terminal records are removed first |
+| Job identity | Re-added with `jobId = delivery.id`, job name `deliver`, data `{ deliveryId }` (D15) |
+| Backoff | A future `next_attempt_at` becomes the BullMQ delay; a due one enqueues immediately |
+| Live claim | A delivery whose `claim_expires_at` is in the future is skipped even if its job looks stale |
+| Exhausted rows | `attempt_count = 5` rows are never selected; terminal `success`/`failed` rows are never selected |
+| Duplicate safety | The deterministic `jobId` collapses a race with another sweep or enqueue; an active job is left alone by its state |
+| Roles | `worker` and `all` run the sweeper; `api` does not (D36) |
+| Failure behavior | A failed pass reports and the next tick retries; overlapping passes are skipped |
+| No schema change | The sweeper uses the existing delivery columns and indexes (D15) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Missing job is recovered | Aged a pending delivery whose BullMQ record did not exist, then ran one pass against real Redis | ✅ `scanned = 1`, `enqueued = 1`; job present and `waiting` |
+| Missing record is re-added | Fake queue returned no job | ✅ `add` called with the delivery's deterministic `jobId` |
+| Waiting jobs are not duplicated | Fake queue reported `waiting` | ✅ `enqueued = 0`; no remove, no add |
+| Delayed jobs are not duplicated | Real Redis held a delayed job; fake matrix also covered `delayed` | ✅ One delayed job remained; `enqueued = 0` |
+| Active/prioritized/children states suppress | Fake queue reported `active`, `prioritized`, and `waiting-children` | ✅ No remove, no add |
+| Terminal records are replaced | Fake queue reported `completed`, `failed`, and `unknown` | ✅ Record removed once, then re-added with the same `jobId` |
+| Live claim is skipped | Aged a delivery with a claim expiring in 30 seconds | ✅ `scanned = 0`; nothing added |
+| Future backoff preserved | Aged a `retrying` delivery due in 30 seconds | ✅ Re-added with a positive delay no greater than 30 seconds |
+| Due backoff enqueues now | Aged a `retrying` delivery whose `next_attempt_at` had passed | ✅ Added without a delay option |
+| Exhausted and terminal rows ignored | Aged `failed`, `success`, and `attempt_count = 5` rows plus a recent pending row | ✅ `scanned = 0`; no adds |
+| Periodic loop recovers | Started the sweeper with a 25 ms test interval against a missing job | ✅ Job recovered; `close()` stopped the loop and is idempotent |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 23 files, 241 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Run tests beside a dev worker | `$env:REDIS_URL='redis://localhost:6379/1'; npm test` |
+| Run the worker with sweeper | `PROCESS_ROLE=worker npm run dev` (PowerShell: `$env:PROCESS_ROLE='worker'; npm run dev`) |
+| Run everything with sweeper | `PROCESS_ROLE=all npm run dev` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Trigger | The loop's first pass runs one interval after startup, so recovery after a restart completes within 60 seconds, matching D15. |
+| Worker ownership | The sweeper is part of the worker role because it repairs the queue that the worker drains. In worker-only mode it opens its own BullMQ producer; `all` reuses the API's queue connection. |
+| Terminal removal | Removal is best-effort. If another process moves the job between `getState` and `remove`, the following add collapses under the deterministic `jobId`. |
+| Overlap | A pass is skipped while the previous one is still running, so a slow Redis cannot pile up sweeps. |
+| Shutdown | `close()` clears the timer and awaits any in-flight pass. Full `SIGTERM` draining remains M5.3. |
+| Errors | A failed pass is reported to stderr and the next tick retries; structured Pino logging and redaction arrive in M5.1. |
+| Clock | Age, claim, and due-time decisions use PostgreSQL `now()` in the selection query; the remaining delay is computed in Node. |
+| Duplicate deliveries | The sweeper prevents duplicate jobs, not duplicate HTTP attempts after a crash; delivery stays at-least-once (D15). |
+| Scope | Manual retry remains M2.5 and the failure-test matrix remains M2.6. |
+| Next task | M2.5 — Manual retry. |

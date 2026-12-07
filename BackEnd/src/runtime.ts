@@ -1,6 +1,8 @@
 import type { AppConfig, ProcessRole } from "./config/env.js";
 import { createPrismaClient } from "./db/client.js";
+import { createDeliveryQueue } from "./queue/delivery-queue.js";
 import { startServer, type RunningServer } from "./server.js";
+import { startDeliverySweeper } from "./worker/delivery-sweeper.js";
 import {
   startDeliveryWorker,
   type RunningDeliveryWorker,
@@ -21,16 +23,24 @@ async function startWorkerOnly(
   config: AppConfig,
 ): Promise<RunningRuntime> {
   const prisma = createPrismaClient(config.databaseUrl);
+  const deliveryQueue = createDeliveryQueue(config.redisUrl);
 
   try {
     // Fail fast when PostgreSQL is unreachable, matching the API's startup
     // contract. The worker's Redis readiness is checked by BullMQ below.
     await prisma.$queryRaw`SELECT 1`;
+    await deliveryQueue.waitUntilReady();
 
     const worker = await startDeliveryWorker({
       prisma,
       redisUrl: config.redisUrl,
       concurrency: config.workerConcurrency,
+    });
+    // D15: the worker role owns recovery, including recovery of jobs whose
+    // enqueue never reached Redis.
+    const sweeper = startDeliverySweeper({
+      prisma,
+      queue: deliveryQueue.queue,
     });
 
     return {
@@ -38,13 +48,22 @@ async function startWorkerOnly(
       worker,
       async close() {
         try {
-          await worker.close();
+          await sweeper.close();
         } finally {
-          await prisma.$disconnect();
+          try {
+            await worker.close();
+          } finally {
+            try {
+              await deliveryQueue.close();
+            } finally {
+              await prisma.$disconnect();
+            }
+          }
         }
       },
     };
   } catch (error) {
+    await deliveryQueue.close().catch(() => undefined);
     await prisma.$disconnect().catch(() => undefined);
     throw error;
   }
@@ -71,6 +90,10 @@ export async function startRuntime(config: AppConfig): Promise<RunningRuntime> {
       redisUrl: config.redisUrl,
       concurrency: config.workerConcurrency,
     });
+    const sweeper = startDeliverySweeper({
+      prisma: server.prisma,
+      queue: server.deliveryQueue.queue,
+    });
 
     return {
       role: config.processRole,
@@ -78,9 +101,13 @@ export async function startRuntime(config: AppConfig): Promise<RunningRuntime> {
       worker,
       async close() {
         try {
-          await worker.close();
+          await sweeper.close();
         } finally {
-          await server.close();
+          try {
+            await worker.close();
+          } finally {
+            await server.close();
+          }
         }
       },
     };
