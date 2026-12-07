@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 import request from "supertest";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createPrismaClient } from "../../src/db/client";
 import {
@@ -17,7 +17,16 @@ import {
 const prisma = createPrismaClient();
 const bootstrapApiKey = "b".repeat(43);
 const secretEncryptionKey = randomBytes(32);
-const deliveryQueue = { enqueueDelivery: async () => undefined };
+const enqueuedDeliveryIds: string[] = [];
+let failEnqueue = false;
+const deliveryQueue = {
+  enqueueDelivery: async (deliveryId: string) => {
+    if (failEnqueue) {
+      throw new Error("queue unavailable");
+    }
+    enqueuedDeliveryIds.push(deliveryId);
+  },
+};
 
 const ATTEMPT_COLUMNS = [
   "attempt_number",
@@ -46,7 +55,11 @@ async function truncateAll(): Promise<void> {
   );
 }
 
-beforeEach(truncateAll);
+beforeEach(async () => {
+  await truncateAll();
+  enqueuedDeliveryIds.length = 0;
+  failEnqueue = false;
+});
 
 afterAll(async () => {
   await prisma.$disconnect();
@@ -133,6 +146,12 @@ function getDelivery(provisioned: ProvisionedUser, deliveryId: string) {
 function getAttempts(provisioned: ProvisionedUser, deliveryId: string) {
   return request(apiApp())
     .get(`/api/v1/deliveries/${deliveryId}/attempts`)
+    .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
+}
+
+function postRetry(provisioned: ProvisionedUser, deliveryId: string) {
+  return request(apiApp())
+    .post(`/api/v1/deliveries/${deliveryId}/retry`)
     .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
 }
 
@@ -301,5 +320,191 @@ describe("GET /api/v1/deliveries/:id", () => {
     expect(detail.body.error.code).toBe("unauthorized");
     expect(attempts.status).toBe(401);
     expect(attempts.body.error.code).toBe("unauthorized");
+  });
+});
+
+describe("POST /api/v1/deliveries/:id/retry", () => {
+  it("creates and enqueues a fresh delivery cycle for a failed delivery", async () => {
+    const owner = await provision();
+    const attempts = [1, 2, 3, 4, 5].map((attemptNumber) => ({
+      attemptNumber,
+      statusCode: 503,
+      responseBody: "unavailable",
+      error: null,
+      errorCode: null,
+      classification: "retryable",
+      createdAt: new Date(),
+    }));
+    const { delivery } = await createDeliveryFixture(owner, {
+      status: "failed",
+      attemptCount: 5,
+      attempts,
+    });
+
+    const response = await postRetry(owner, delivery.id);
+
+    expect(response.status).toBe(201);
+    expect(Object.keys(response.body)).toEqual(["delivery_id"]);
+    const retryDeliveryId = response.body.delivery_id as string;
+    expect(retryDeliveryId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(retryDeliveryId).not.toBe(delivery.id);
+    expect(enqueuedDeliveryIds).toEqual([retryDeliveryId]);
+
+    // D12: the original stays failed with its full history for audit.
+    await expect(
+      prisma.delivery.findUniqueOrThrow({
+        where: { id: delivery.id },
+        select: {
+          status: true,
+          attemptCount: true,
+          eventId: true,
+          endpointId: true,
+          updatedAt: true,
+          _count: { select: { attempts: true } },
+        },
+      }),
+    ).resolves.toEqual({
+      status: "failed",
+      attemptCount: 5,
+      eventId: delivery.eventId,
+      endpointId: delivery.endpointId,
+      updatedAt: delivery.updatedAt,
+      _count: { attempts: 5 },
+    });
+
+    // D15: a manual retry starts at attempt_count 0 with no claim or backoff.
+    await expect(
+      prisma.delivery.findUniqueOrThrow({
+        where: { id: retryDeliveryId },
+        select: {
+          status: true,
+          attemptCount: true,
+          eventId: true,
+          endpointId: true,
+          claimToken: true,
+          claimExpiresAt: true,
+          nextAttemptAt: true,
+          _count: { select: { attempts: true } },
+        },
+      }),
+    ).resolves.toEqual({
+      status: "pending",
+      attemptCount: 0,
+      eventId: delivery.eventId,
+      endpointId: delivery.endpointId,
+      claimToken: null,
+      claimExpiresAt: null,
+      nextAttemptAt: null,
+      _count: { attempts: 0 },
+    });
+  });
+
+  it("rejects deliveries that are not failed", async () => {
+    const owner = await provision();
+
+    for (const status of ["pending", "retrying", "success"]) {
+      const { delivery } = await createDeliveryFixture(owner, { status });
+
+      const response = await postRetry(owner, delivery.id);
+
+      expect(response.status).toBe(409);
+      expect(response.body.error.code).toBe("conflict");
+      await expect(
+        prisma.delivery.count({ where: { eventId: delivery.eventId } }),
+      ).resolves.toBe(1);
+    }
+
+    expect(enqueuedDeliveryIds).toEqual([]);
+  });
+
+  it("returns 404 for a delivery owned by another user", async () => {
+    const owner = await provision("owner@example.com");
+    const other = await provision("other@example.com");
+    const { delivery } = await createDeliveryFixture(owner, {
+      status: "failed",
+      attemptCount: 5,
+    });
+
+    const response = await postRetry(other, delivery.id);
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("not_found");
+    await expect(
+      prisma.delivery.count({ where: { eventId: delivery.eventId } }),
+    ).resolves.toBe(1);
+    expect(enqueuedDeliveryIds).toEqual([]);
+  });
+
+  it("returns 404 when the endpoint belongs to another user", async () => {
+    const owner = await provision("owner@example.com");
+    const other = await provision("other@example.com");
+    const { delivery } = await createDeliveryFixture(owner, {
+      endpointUserId: other.user.id,
+      status: "failed",
+      attemptCount: 5,
+    });
+
+    const response = await postRetry(owner, delivery.id);
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.code).toBe("not_found");
+    expect(enqueuedDeliveryIds).toEqual([]);
+  });
+
+  it("returns 404 for an unknown delivery and 400 for a malformed ID", async () => {
+    const owner = await provision();
+
+    const unknown = await postRetry(
+      owner,
+      "00000000-0000-4000-8000-000000000000",
+    );
+    const malformed = await postRetry(owner, "not-a-uuid");
+
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.error.code).toBe("not_found");
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.error.code).toBe("validation_error");
+    expect(malformed.body.error.details.issues).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: "id" })]),
+    );
+    expect(enqueuedDeliveryIds).toEqual([]);
+  });
+
+  it("requires a valid user API key", async () => {
+    const owner = await provision();
+    const { delivery } = await createDeliveryFixture(owner, {
+      status: "failed",
+      attemptCount: 5,
+    });
+
+    const response = await request(apiApp()).post(
+      `/api/v1/deliveries/${delivery.id}/retry`,
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe("unauthorized");
+    await expect(
+      prisma.delivery.count({ where: { eventId: delivery.eventId } }),
+    ).resolves.toBe(1);
+  });
+
+  it("returns the new delivery ID even when enqueue fails", async () => {
+    const owner = await provision();
+    const { delivery } = await createDeliveryFixture(owner, {
+      status: "failed",
+      attemptCount: 5,
+    });
+    failEnqueue = true;
+
+    const response = await postRetry(owner, delivery.id);
+
+    expect(response.status).toBe(201);
+    expect(enqueuedDeliveryIds).toEqual([]);
+    await expect(
+      prisma.delivery.findUniqueOrThrow({
+        where: { id: response.body.delivery_id },
+        select: { status: true, attemptCount: true },
+      }),
+    ).resolves.toEqual({ status: "pending", attemptCount: 0 });
   });
 });

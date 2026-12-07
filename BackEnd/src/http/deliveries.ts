@@ -8,10 +8,12 @@ import {
   toDeliveryResponse,
 } from "../deliveries/read-delivery.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
+import type { DeliveryEnqueuer } from "../queue/delivery-queue.js";
 import { AppError } from "./errors.js";
 
 export interface DeliveryRoutesOptions {
   prisma: PrismaClient;
+  deliveryQueue: DeliveryEnqueuer;
 }
 
 /**
@@ -116,6 +118,74 @@ export function createDeliveryAttemptsHandler(
           total: delivery._count.attempts,
         },
       });
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+export interface RetryDeliveryResponse {
+  delivery_id: string;
+}
+
+/**
+ * `POST /api/v1/deliveries/:id/retry` (D7/D12/D34).
+ *
+ * Only a terminal `failed` delivery is eligible. A manual retry never mutates
+ * the original row: it creates a new delivery for the same event/endpoint with
+ * a fresh five-attempt cycle, so the failed delivery stays available for audit
+ * (D9/D12/D15).
+ */
+export function createDeliveryRetryHandler(
+  options: DeliveryRoutesOptions,
+): RequestHandler {
+  return async (request, response, next) => {
+    try {
+      if (request.auth === undefined) {
+        throw new AppError(401, "unauthorized", "Missing or invalid credentials");
+      }
+
+      const deliveryId = parseDeliveryIdParam(request.params);
+      const original = await options.prisma.delivery.findFirst({
+        where: deliveryOwnershipWhere(deliveryId, request.auth.userId),
+        select: {
+          eventId: true,
+          endpointId: true,
+          status: true,
+        },
+      });
+
+      if (original === null) {
+        throw new AppError(404, "not_found", "Delivery not found");
+      }
+
+      if (original.status !== "failed") {
+        throw new AppError(
+          409,
+          "conflict",
+          "Only failed deliveries can be retried",
+        );
+      }
+
+      const retry = await options.prisma.delivery.create({
+        data: {
+          eventId: original.eventId,
+          endpointId: original.endpointId,
+        },
+        select: { id: true },
+      });
+
+      // D15: the new pending row is committed before enqueue. If Redis is down
+      // the sweeper recovers it, so the retry still returns the new ID.
+      try {
+        await options.deliveryQueue.enqueueDelivery(retry.id);
+      } catch {
+        // Intentionally ignored; the database remains the source of truth.
+      }
+
+      response
+        .status(201)
+        .json({ delivery_id: retry.id } satisfies RetryDeliveryResponse);
     } catch (error) {
       next(error);
     }

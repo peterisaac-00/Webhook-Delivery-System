@@ -7,6 +7,7 @@ import {
 import {
   createDeliveryAttemptsHandler,
   createDeliveryDetailHandler,
+  createDeliveryRetryHandler,
   type DeliveryRoutesOptions,
 } from "./deliveries.js";
 import { createEndpointHandler, type EndpointRoutesOptions } from "./endpoints.js";
@@ -49,6 +50,10 @@ export function createApiRouter(options: ApiRouterOptions): Router {
     "/deliveries/:id/attempts",
     createDeliveryAttemptsHandler(options),
   );
+
+  // M2.5: a failed delivery is the DLQ; manual retry starts a fresh delivery
+  // cycle for the same event/endpoint and leaves the original for audit (D12).
+  router.post("/deliveries/:id/retry", createDeliveryRetryHandler(options));
 
   return router;
 }

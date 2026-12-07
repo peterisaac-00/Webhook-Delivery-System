@@ -12,8 +12,12 @@ const DEFAULT_TEST_DATABASE_URL =
 export const testDatabaseUrl =
   process.env["TEST_DATABASE_URL"] ?? DEFAULT_TEST_DATABASE_URL;
 
+// Keep tests on their own Redis database index so a running `npm run dev`
+// worker cannot consume integration-test jobs from the shared queue.
+const DEFAULT_TEST_REDIS_URL = "redis://localhost:6379/15";
+
 export const testRedisUrl =
-  process.env["REDIS_URL"] ?? "redis://localhost:6379";
+  process.env["TEST_REDIS_URL"] ?? DEFAULT_TEST_REDIS_URL;
 
 const parsedTestUrl = new URL(testDatabaseUrl);
 parsedTestUrl.searchParams.set("schema", "public");
