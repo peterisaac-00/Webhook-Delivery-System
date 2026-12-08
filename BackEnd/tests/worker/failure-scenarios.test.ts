@@ -14,6 +14,7 @@ import { RESPONSE_BODY_MAX_BYTES } from "../../src/worker/delivery-request";
 import { MAX_DELIVERY_ATTEMPTS } from "../../src/worker/retry-policy";
 import { startHttpReceiver } from "../support/http-receiver";
 import { TEST_SECRET_ENCRYPTION_KEY } from "../support/secrets";
+import { PERMISSIVE_SSRF } from "../support/ssrf";
 
 const prisma = createPrismaClient();
 const RAW_PAYLOAD = '{"hello":"world"}';
@@ -241,6 +242,7 @@ describe("M2.6 delivery failure matrix", () => {
     const processor = createDeliveryProcessor({
       prisma,
       secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      ssrf: PERMISSIVE_SSRF,
       retryRandom: () => RETRY_RANDOM,
     });
 
@@ -273,6 +275,7 @@ describe("M2.6 delivery failure matrix", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
         requestTimeoutMs: 50,
         retryRandom: () => RETRY_RANDOM,
       });
@@ -332,6 +335,7 @@ describe("M2.6 delivery failure matrix", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
         retryRandom: () => RETRY_RANDOM,
       });
 
@@ -385,6 +389,7 @@ describe("M2.6 delivery failure matrix", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
         retryRandom: () => RETRY_RANDOM,
       });
 
@@ -398,6 +403,50 @@ describe("M2.6 delivery failure matrix", () => {
           attemptNumber: 1,
           statusCode: 422,
           responseBody: "unprocessable",
+          error: null,
+          errorCode: null,
+          classification: "terminal",
+        },
+      ]);
+      await expect(readDelivery(delivery.id)).resolves.toEqual({
+        status: "failed",
+        attemptCount: 1,
+        claimToken: null,
+        nextAttemptAt: null,
+      });
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("fails a 3xx redirect after a single attempt and never follows it", async () => {
+    let requests = 0;
+    const receiver = await startHttpReceiver((_request, response) => {
+      requests += 1;
+      response.writeHead(302, { Location: "http://127.0.0.1:1/elsewhere" });
+      response.end("moved");
+    });
+
+    try {
+      const { delivery } = await createDeliveryFixture(receiver.url);
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
+        retryRandom: () => RETRY_RANDOM,
+      });
+
+      const run = await runAttempt(processor, delivery.id);
+
+      expect(run.outcome).toBe("done");
+      expect(run.moveToDelayed).not.toHaveBeenCalled();
+      expect(requests).toBe(1);
+
+      await expect(readAttempts(delivery.id)).resolves.toEqual([
+        {
+          attemptNumber: 1,
+          statusCode: 302,
+          responseBody: "moved",
           error: null,
           errorCode: null,
           classification: "terminal",
@@ -428,6 +477,7 @@ describe("M2.6 delivery failure matrix", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
         retryRandom: () => RETRY_RANDOM,
       });
       const first = createJob(delivery.id, "worker-a");
@@ -486,6 +536,7 @@ describe("M2.6 delivery failure matrix", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       const run = await runAttempt(processor, delivery.id);

@@ -12,9 +12,12 @@ import {
   type DeliveryQueue,
 } from "./queue/delivery-queue.js";
 import { createRedisClient } from "./redis/client.js";
+import type { SsrfOptions } from "./security/ssrf.js";
 
 export interface StartServerOptions {
   config: AppConfig;
+  /** Test seam for deterministic SSRF resolution/classification. */
+  ssrf?: SsrfOptions;
 }
 
 export interface RunningServer {
@@ -111,6 +114,7 @@ export async function startServer(
         secretEncryptionKey: options.config.secretEncryptionKey,
         allowInsecureHttp: options.config.allowInsecureHttp,
         deliveryQueue,
+        ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
       },
     });
     const server = await listen(app, options.config.port);

@@ -18,6 +18,7 @@ import {
   startHttpReceiver,
 } from "../support/http-receiver";
 import { TEST_SECRET_ENCRYPTION_KEY } from "../support/secrets";
+import { PERMISSIVE_SSRF } from "../support/ssrf";
 
 const prisma = createPrismaClient();
 const deliveryQueue = new DeliveryQueue(testRedisUrl);
@@ -56,6 +57,7 @@ async function startWorker(
     ...(options.retryRandom === undefined
       ? {}
       : { retryRandom: options.retryRandom }),
+    ssrf: PERMISSIVE_SSRF,
   });
 }
 

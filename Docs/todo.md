@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M3 — Security (M3.1 complete); next: M3.2 — SSRF validator
+## Current milestone: M3 — Security (M3.2 complete); next: M3.3 — Secret handling audit
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -20,6 +20,7 @@
 | M2 | M2.5 — Manual retry | ✅ Done | 2026-12-08 |
 | M2 | M2.6 — Failure tests | ✅ Done | 2026-12-08 |
 | M3 | M3.1 — Signature service | ✅ Done | 2026-12-08 |
+| M3 | M3.2 — SSRF validator | ✅ Done | 2026-12-08 |
 
 ---
 
@@ -1230,3 +1231,93 @@
 | Logging | The plaintext secret is not included in headers, attempts, errors, or logs. Structured redaction is still verified in M3.3/M5.1. |
 | Scope | This slice adds signing only. SSRF validation is M3.2, the secret-handling audit is M3.3, and failure-case coverage is M3.5. |
 | Next task | M3.2 — SSRF validator. |
+
+---
+
+## M3.2 — SSRF validator
+
+*Goal:* Reject internal targets at endpoint creation and immediately before every delivery, and pin the delivery connection to the validated address so DNS cannot change underneath it.
+
+*Done when:* `localhost`, `127.x`, `::1`, private ranges, link-local targets, mixed safe/blocked DNS answers, and `3xx` responses are rejected.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Address classifier | Normalizes IPv4, IPv6, IPv4-mapped, and IPv4-compatible addresses; blocks loopback, private, link-local, unspecified, zone IDs, and malformed values | `BackEnd/src/security/ssrf.ts` |
+| 2 | Target resolver | Parses the URL, resolves every A/AAAA record with `dns.lookup(..., { all: true, verbatim: true })`, and fails closed on any blocked record (D14) | `BackEnd/src/security/ssrf.ts` |
+| 3 | Pinned lookup | Returns only the validated address list to Node's socket lookup, honoring both callback shapes including `all: true` (D14) | `BackEnd/src/security/ssrf.ts` |
+| 4 | Create validation | `POST /api/v1/endpoints` resolves and validates before storing; blocked answers return `400 ssrf_blocked`, DNS failure returns `400 validation_error` (D14/D31) | `BackEnd/src/http/endpoints.ts` |
+| 5 | Delivery validation and pinning | Validates immediately before every delivery, keeps the original hostname for Host/SNI, connects only to a validated address, disables pooled sockets, and bounds DNS plus the request inside one deadline | `BackEnd/src/worker/delivery-request.ts` |
+| 6 | Terminal SSRF classification | Delivery-time rejection records `status_code null`, `error_code ssrf_blocked`, `classification terminal`, and marks the delivery failed without a retry (D27/D31) | `BackEnd/src/worker/delivery-processor.ts` |
+| 7 | Worker/runtime plumbing | Passes the SSRF dependency through the worker, runtime, and HTTP server without adding a production bypass | `BackEnd/src/worker/delivery-worker.ts`, `BackEnd/src/runtime.ts`, `BackEnd/src/server.ts` |
+| 8 | Classifier unit tests | Covers every blocked IPv4/IPv6 range, mapped/compatible forms, zone IDs, malformed answers, mixed answers, and public addresses | `BackEnd/tests/security/ssrf.test.ts` |
+| 9 | Request and create tests | Covers blocked targets, mixed DNS answers, DNS failure/timeout, Host preservation with a pinned address, and the create endpoint error contract | `BackEnd/tests/worker/delivery-request.test.ts`, `BackEnd/tests/http/endpoints.test.ts` |
+| 10 | Delivery failure tests | Proves a blocked target becomes a terminal single-attempt failure and a `3xx` is terminal and never followed | `BackEnd/tests/worker/delivery-processor.test.ts`, `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 11 | Test dependency | Test-only permissive classifier for loopback receivers plus a deterministic public resolver for create tests; production defaults are unchanged | `BackEnd/tests/support/ssrf.ts` |
+| 12 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### SSRF contract
+
+| Item | Behavior |
+|------|----------|
+| Create/update validation | Every endpoint URL is resolved and validated before it is stored (D14) |
+| Pre-delivery validation | The stored URL is resolved and validated again immediately before each delivery (D14) |
+| Resolver | `dns.promises.lookup(hostname, { all: true, verbatim: true })`; IP literals bypass DNS (D14) |
+| Blocked IPv4 | `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `0.0.0.0` |
+| Blocked IPv6 | `::1`, `fc00::/7`, `fe80::/10`, `::` |
+| Normalization | IPv4-mapped (`::ffff:0:0/96`) and IPv4-compatible (`::/96`) addresses are classified as their embedded IPv4 address; zone IDs and malformed answers are blocked |
+| Mixed answers | If any A/AAAA record is blocked, the whole target is rejected; no safe record is selected |
+| Create error | `400` with code `ssrf_blocked`, message `Endpoint URL is not allowed`, and only a category in `details` (D31) |
+| DNS failure on create | `400 validation_error` with an issue on `url` (D14) |
+| Delivery error | Attempt records `status_code null`, `error_code ssrf_blocked`, `classification terminal`; delivery becomes `failed` after one attempt (D27/D31) |
+| Delivery DNS failure | Retryable `network_error`; a resolver that misses the shared deadline is also retryable (D14/D27) |
+| Pinning | Custom `lookup` returns only validated addresses; the socket never performs a second DNS lookup |
+| Host and SNI | Host stays the original hostname (bracketed for IPv6); TLS SNI stays the DNS hostname; an IP literal omits SNI and verifies the IP SAN |
+| Socket reuse | `agent: false`, so a pooled socket is never reused across resolutions |
+| Deadline | The 10-second deadline starts before DNS validation and bounds DNS, connect, TLS, upload, and response read |
+| Address attempts | Node `autoSelectFamily` races the validated addresses within the shared deadline; no re-resolution |
+| Redirects | Not followed; any `3xx` is a terminal failure and is never retried (D25/D27) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| `localhost` rejected | Created an endpoint with `http://localhost:4000` and `ALLOW_INSECURE_HTTP=true`; resolver returned `127.0.0.1` | ✅ `400 ssrf_blocked` |
+| `127.x` rejected | Classifier and create tests used loopback answers | ✅ Blocked as `loopback` |
+| `::1` rejected | IPv6 literal test bypassed the resolver and used the real classifier | ✅ Blocked as `loopback` |
+| Private ranges rejected | Tested `10/8`, `172.16/12`, `192.168/16`, `fc00::/7` | ✅ Blocked as `private` |
+| Link-local targets rejected | Tested `169.254/16` and `fe80::/10` | ✅ Blocked as `link-local` |
+| Unspecified targets rejected | Tested `0.0.0.0` and `::` | ✅ Blocked as `unspecified` |
+| Mixed safe/blocked answers rejected | Resolver returned a public IPv4 plus a private IPv4 | ✅ Fail-closed; no endpoint stored |
+| IPv4-mapped/compatible forms | Tested `::ffff:127.0.0.1`, `::ffff:7f00:1`, `::127.0.0.1`, and public mapped addresses | ✅ Blocked or allowed according to the embedded address |
+| DNS failure on create | Resolver threw | ✅ `400 validation_error` |
+| Delivery blocked target | Worker ran against a loopback endpoint with the real classifier | ✅ One terminal `ssrf_blocked` attempt; status `failed` |
+| Connection pinned | Custom lookup resolved `pinned.example` to the loopback receiver | ✅ Receiver saw `Host: pinned.example:<port>` and the original path |
+| No DNS re-resolution | Pinned lookup returns the validated list; no resolver is called during connect | ✅ Covered by the pinned-connection test and lookup unit tests |
+| `3xx` terminal | Receiver returned `302` to `sendDeliveryRequest` and the processor classified it | ✅ One terminal attempt; delivery `failed`; redirect not followed |
+| Build | `npm run build` | ✅ Passed |
+| Full suite | `npm test` | ✅ 27 files, 314 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Run the SSRF unit suite | `npx vitest run tests/security/ssrf.test.ts` |
+| Run the create endpoint suite | `npx vitest run tests/http/endpoints.test.ts` |
+| Run the delivery request suite | `npx vitest run tests/worker/delivery-request.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Error details | Blocked create responses include only a category (`loopback`, `private`, `link-local`, `unspecified`, or `invalid`) and never the resolved address (D31). |
+| Production default | The `ssrf` option is a dependency-injection seam for tests. No environment variable disables validation. |
+| Update route | The validator is reusable and will be called again by the M4.3 `PATCH` handler; M3.2 only wires the existing create route. |
+| DNS timeout | Delivery-time DNS is raced against the shared 10-second deadline. A resolver that misses it is recorded as a retryable `network_error` (D14/D27). |
+| TLS | Certificate verification is never disabled. The pinned lookup changes only the socket address; Node still verifies the certificate against the original hostname or IP SAN. |
+| Redirects | `http.request` does not follow redirects, so a `3xx` reaches the existing terminal classifier unchanged. |
+| No schema change | Reuses the stored endpoint URL; no columns or migrations were added. |
+| Next task | M3.3 — Secret handling audit. |

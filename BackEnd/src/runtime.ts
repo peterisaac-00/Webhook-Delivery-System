@@ -2,6 +2,7 @@ import type { AppConfig, ProcessRole } from "./config/env.js";
 import { createPrismaClient } from "./db/client.js";
 import { createDeliveryQueue } from "./queue/delivery-queue.js";
 import { startServer, type RunningServer } from "./server.js";
+import type { SsrfOptions } from "./security/ssrf.js";
 import { startDeliverySweeper } from "./worker/delivery-sweeper.js";
 import {
   startDeliveryWorker,
@@ -19,8 +20,14 @@ export interface RunningRuntime {
   close(): Promise<void>;
 }
 
+export interface StartRuntimeOptions {
+  /** Test seam for deterministic SSRF resolution/classification. */
+  ssrf?: SsrfOptions;
+}
+
 async function startWorkerOnly(
   config: AppConfig,
+  ssrf?: SsrfOptions,
 ): Promise<RunningRuntime> {
   const prisma = createPrismaClient(config.databaseUrl);
   const deliveryQueue = createDeliveryQueue(config.redisUrl);
@@ -36,6 +43,7 @@ async function startWorkerOnly(
       redisUrl: config.redisUrl,
       secretEncryptionKey: config.secretEncryptionKey,
       concurrency: config.workerConcurrency,
+      ...(ssrf === undefined ? {} : { ssrf }),
     });
     // D15: the worker role owns recovery, including recovery of jobs whose
     // enqueue never reached Redis.
@@ -70,12 +78,18 @@ async function startWorkerOnly(
   }
 }
 
-export async function startRuntime(config: AppConfig): Promise<RunningRuntime> {
+export async function startRuntime(
+  config: AppConfig,
+  options: StartRuntimeOptions = {},
+): Promise<RunningRuntime> {
   if (config.processRole === "worker") {
-    return startWorkerOnly(config);
+    return startWorkerOnly(config, options.ssrf);
   }
 
-  const server = await startServer({ config });
+  const server = await startServer({
+    config,
+    ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
+  });
 
   if (config.processRole === "api") {
     return {
@@ -91,6 +105,7 @@ export async function startRuntime(config: AppConfig): Promise<RunningRuntime> {
       redisUrl: config.redisUrl,
       secretEncryptionKey: config.secretEncryptionKey,
       concurrency: config.workerConcurrency,
+      ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
     });
     const sweeper = startDeliverySweeper({
       prisma: server.prisma,

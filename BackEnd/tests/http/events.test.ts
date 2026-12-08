@@ -14,6 +14,7 @@ import {
   DeliveryQueue,
 } from "../../src/queue/delivery-queue";
 import { testRedisUrl } from "../setup/env";
+import { PUBLIC_LOOKUP } from "../support/ssrf";
 
 const prisma = createPrismaClient();
 const bootstrapApiKey = "b".repeat(43);
@@ -47,6 +48,7 @@ function apiApp(
       secretEncryptionKey,
       allowInsecureHttp: false,
       deliveryQueue: queue,
+      ssrf: { lookup: PUBLIC_LOOKUP },
     },
   });
 }

@@ -6,6 +6,12 @@ import {
   generateSigningSecret,
 } from "../endpoints/signing-secret.js";
 import type { Endpoint, PrismaClient } from "../generated/prisma/client.js";
+import {
+  resolveAndValidateTarget,
+  SsrfBlockedError,
+  SsrfResolutionError,
+  type SsrfOptions,
+} from "../security/ssrf.js";
 import { AppError } from "./errors.js";
 
 export interface EndpointRoutesOptions {
@@ -14,6 +20,8 @@ export interface EndpointRoutesOptions {
   secretEncryptionKey: Buffer;
   /** D30: plain http endpoint URLs are rejected unless explicitly enabled. */
   allowInsecureHttp: boolean;
+  /** Test seam for deterministic DNS; production uses the system resolver. */
+  ssrf?: SsrfOptions;
 }
 
 /**
@@ -56,6 +64,32 @@ export function createEndpointHandler(options: EndpointRoutesOptions): RequestHa
       const input = parseCreateEndpointInput(request.body, {
         allowInsecureHttp: options.allowInsecureHttp,
       });
+
+      // D14/D31: resolve every A/AAAA record on create. A blocked address
+      // rejects the endpoint and never leaks the resolved IP.
+      try {
+        await resolveAndValidateTarget(input.url, options.ssrf);
+      } catch (error) {
+        if (error instanceof SsrfBlockedError) {
+          throw new AppError(400, "ssrf_blocked", "Endpoint URL is not allowed", {
+            category: error.category,
+          });
+        }
+
+        if (error instanceof SsrfResolutionError) {
+          throw new AppError(400, "validation_error", "Request validation failed", {
+            issues: [
+              {
+                path: "url",
+                message: "could not be resolved",
+                code: "custom",
+              },
+            ],
+          });
+        }
+
+        throw error;
+      }
 
       const signingSecret = generateSigningSecret();
       const endpoint = await options.prisma.endpoint.create({

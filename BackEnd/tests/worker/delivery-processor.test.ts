@@ -15,6 +15,7 @@ import {
   startHttpReceiver,
 } from "../support/http-receiver";
 import { TEST_SECRET_ENCRYPTION_KEY } from "../support/secrets";
+import { PERMISSIVE_SSRF } from "../support/ssrf";
 
 const prisma = createPrismaClient();
 const RAW_PAYLOAD = '{"hello":"world"}';
@@ -127,6 +128,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       await expect(processor(job)).resolves.toBeUndefined();
@@ -194,6 +196,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       await expect(processor(job)).resolves.toBeUndefined();
@@ -232,6 +235,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       await expect(processor(job)).resolves.toBeUndefined();
@@ -271,6 +275,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       await expect(processor(job)).rejects.toBeInstanceOf(DelayedError);
@@ -311,6 +316,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       await expect(
@@ -345,6 +351,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       await expect(processor(job)).resolves.toBeUndefined();
@@ -382,6 +389,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
       });
 
       await expect(processor(job)).resolves.toBeUndefined();
@@ -413,6 +421,7 @@ describe("delivery processor claim and status machine", () => {
       const processor = createDeliveryProcessor({
         prisma,
         secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+        ssrf: PERMISSIVE_SSRF,
         retryRandom: () => 1,
       });
 
@@ -436,6 +445,70 @@ describe("delivery processor claim and status machine", () => {
         retrying.nextAttemptAt!.getTime(),
         "worker-token",
       );
+    } finally {
+      await receiver.close();
+    }
+  });
+
+  it("records a blocked target as a terminal ssrf_blocked attempt", async () => {
+    let requests = 0;
+    const receiver = await startHttpReceiver((_request, response) => {
+      requests += 1;
+      response.writeHead(200);
+      response.end("unused");
+    });
+
+    try {
+      const { delivery } = await createDeliveryFixture(receiver.url);
+      const { job, moveToDelayed } = createJob(delivery.id);
+      // No test seam: this exercises the real D14 classifier.
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
+
+      await expect(processor(job)).resolves.toBeUndefined();
+
+      expect(requests).toBe(0);
+      expect(moveToDelayed).not.toHaveBeenCalled();
+      await expect(
+        prisma.deliveryAttempt.findMany({
+          where: { deliveryId: delivery.id },
+          select: {
+            attemptNumber: true,
+            statusCode: true,
+            responseBody: true,
+            error: true,
+            errorCode: true,
+            classification: true,
+          },
+        }),
+      ).resolves.toEqual([
+        {
+          attemptNumber: 1,
+          statusCode: null,
+          responseBody: null,
+          error: "Endpoint URL is not allowed",
+          errorCode: "ssrf_blocked",
+          classification: "terminal",
+        },
+      ]);
+      await expect(
+        prisma.delivery.findUniqueOrThrow({
+          where: { id: delivery.id },
+          select: {
+            status: true,
+            attemptCount: true,
+            claimToken: true,
+            nextAttemptAt: true,
+          },
+        }),
+      ).resolves.toEqual({
+        status: "failed",
+        attemptCount: 1,
+        claimToken: null,
+        nextAttemptAt: null,
+      });
     } finally {
       await receiver.close();
     }

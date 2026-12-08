@@ -12,6 +12,7 @@ import {
   readRequestBody,
   startHttpReceiver,
 } from "../support/http-receiver";
+import { PERMISSIVE_SSRF } from "../support/ssrf";
 
 const prisma = createPrismaClient();
 const deliveryQueue = new DeliveryQueue(testRedisUrl);
@@ -105,7 +106,7 @@ describe("full delivery path", () => {
     let runtime: RunningRuntime | undefined;
 
     try {
-      runtime = await startRuntime(testConfig());
+      runtime = await startRuntime(testConfig(), { ssrf: PERMISSIVE_SSRF });
 
       if (runtime.server === undefined || runtime.worker === undefined) {
         throw new Error("PROCESS_ROLE=all must start both the API and the worker");

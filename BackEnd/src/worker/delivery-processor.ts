@@ -5,6 +5,7 @@ import { DelayedError, type Job } from "bullmq";
 import { decryptSigningSecret } from "../endpoints/signing-secret.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import type { DeliveryJobData } from "../queue/delivery-queue.js";
+import type { SsrfOptions } from "../security/ssrf.js";
 import {
   classifyHttpStatus,
   type AttemptClassification,
@@ -28,6 +29,8 @@ export interface DeliveryProcessorOptions {
   requestTimeoutMs?: number;
   /** Override for tests; production uses Math.random for full jitter (D26). */
   retryRandom?: () => number;
+  /** Test seam for deterministic resolution/classification. */
+  ssrf?: SsrfOptions;
 }
 
 interface ClaimedDeliveryRow {
@@ -192,6 +195,7 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
       ...(options.requestTimeoutMs === undefined
         ? {}
         : { timeoutMs: options.requestTimeoutMs }),
+      ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
     });
 
     let statusCode: number | null = null;
@@ -207,7 +211,8 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
     } else {
       error = result.message;
       errorCode = result.errorCode;
-      classification = "retryable";
+      // D27/D31: an SSRF rejection is terminal; DNS/network failures retry.
+      classification = result.errorCode === "ssrf_blocked" ? "terminal" : "retryable";
     }
 
     // D15: lock the row, verify this worker still owns the claim, then assign

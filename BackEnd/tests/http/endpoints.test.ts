@@ -10,6 +10,8 @@ import {
   provisionUserWithApiKey,
   type ProvisionedUser,
 } from "../../src/provisioning/provision-user";
+import type { SsrfOptions } from "../../src/security/ssrf";
+import { PUBLIC_LOOKUP, staticLookup } from "../support/ssrf";
 
 const prisma = createPrismaClient();
 const bootstrapApiKey = "b".repeat(43);
@@ -29,7 +31,10 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-function apiApp(allowInsecureHttp = false): ReturnType<typeof createApp> {
+function apiApp(
+  allowInsecureHttp = false,
+  ssrf: SsrfOptions = { lookup: PUBLIC_LOOKUP },
+): ReturnType<typeof createApp> {
   return createApp({
     api: {
       prisma,
@@ -37,6 +42,7 @@ function apiApp(allowInsecureHttp = false): ReturnType<typeof createApp> {
       secretEncryptionKey,
       allowInsecureHttp,
       deliveryQueue,
+      ssrf,
     },
   });
 }
@@ -49,8 +55,9 @@ function postEndpoint(
   provisioned: ProvisionedUser,
   body: unknown,
   allowInsecureHttp = false,
+  ssrf: SsrfOptions = { lookup: PUBLIC_LOOKUP },
 ) {
-  return request(apiApp(allowInsecureHttp))
+  return request(apiApp(allowInsecureHttp, ssrf))
     .post("/api/v1/endpoints")
     .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`)
     .set("Content-Type", "application/json")
@@ -232,12 +239,139 @@ describe("POST /api/v1/endpoints", () => {
 
     const response = await postEndpoint(
       provisioned,
-      { url: "http://localhost:4000/webhooks" },
+      { url: "http://example.com:4000/webhooks" },
       true,
     );
 
     expect(response.status).toBe(201);
-    expect(response.body.url).toBe("http://localhost:4000/webhooks");
+    expect(response.body.url).toBe("http://example.com:4000/webhooks");
+  });
+
+  it("blocks loopback, private, link-local, and unspecified DNS answers", async () => {
+    const provisioned = await provision();
+
+    for (const [address, category] of [
+      ["127.0.0.1", "loopback"],
+      ["10.1.2.3", "private"],
+      ["172.16.5.4", "private"],
+      ["192.168.1.10", "private"],
+      ["169.254.10.10", "link-local"],
+      ["0.0.0.0", "unspecified"],
+      ["::1", "loopback"],
+      ["fc00::1", "private"],
+      ["fe80::1", "link-local"],
+      ["::", "unspecified"],
+      ["::ffff:127.0.0.1", "loopback"],
+      ["::127.0.0.1", "loopback"],
+    ] as const) {
+      const response = await postEndpoint(
+        provisioned,
+        { url: ENDPOINT_URL },
+        false,
+        { lookup: staticLookup([{ address, family: address.includes(":") ? 6 : 4 }]) },
+      );
+
+      expect(response.status).toBe(400);
+      expect(response.body.error).toEqual({
+        code: "ssrf_blocked",
+        message: "Endpoint URL is not allowed",
+        details: { category },
+      });
+      expect(JSON.stringify(response.body)).not.toContain(address);
+    }
+
+    expect(await prisma.endpoint.count()).toBe(0);
+  });
+
+  it("fails closed when a mixed DNS answer contains any blocked address", async () => {
+    const provisioned = await provision();
+
+    const response = await postEndpoint(
+      provisioned,
+      { url: ENDPOINT_URL },
+      false,
+      {
+        lookup: staticLookup([
+          { address: "93.184.216.34", family: 4 },
+          { address: "10.0.0.7", family: 4 },
+        ]),
+      },
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatchObject({
+      code: "ssrf_blocked",
+      message: "Endpoint URL is not allowed",
+      details: { category: "private" },
+    });
+    expect(await prisma.endpoint.count()).toBe(0);
+  });
+
+  it("blocks an IPv6 literal without asking the resolver", async () => {
+    const provisioned = await provision();
+    let lookups = 0;
+
+    const response = await postEndpoint(
+      provisioned,
+      { url: "https://[::1]/webhooks" },
+      false,
+      {
+        lookup: async () => {
+          lookups += 1;
+          return [];
+        },
+      },
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("ssrf_blocked");
+    expect(lookups).toBe(0);
+    expect(await prisma.endpoint.count()).toBe(0);
+  });
+
+  it("blocks localhost even when insecure http is enabled", async () => {
+    const provisioned = await provision();
+
+    const response = await postEndpoint(
+      provisioned,
+      { url: "http://localhost:4000/webhooks" },
+      true,
+      { lookup: staticLookup([{ address: "127.0.0.1", family: 4 }]) },
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("ssrf_blocked");
+    expect(await prisma.endpoint.count()).toBe(0);
+  });
+
+  it("returns validation_error when DNS resolution fails", async () => {
+    const provisioned = await provision();
+
+    const response = await postEndpoint(
+      provisioned,
+      { url: ENDPOINT_URL },
+      false,
+      {
+        lookup: async () => {
+          throw new Error("ENOTFOUND");
+        },
+      },
+    );
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatchObject({
+      code: "validation_error",
+      message: "Request validation failed",
+      details: {
+        issues: [
+          expect.objectContaining({
+            path: "url",
+            code: "custom",
+          }),
+        ],
+      },
+    });
+    expect(await prisma.endpoint.count()).toBe(0);
   });
 
   it("rejects invalid event_types and is_active values", async () => {

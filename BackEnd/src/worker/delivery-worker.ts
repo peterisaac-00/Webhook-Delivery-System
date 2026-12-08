@@ -5,6 +5,7 @@ import {
   DELIVERY_QUEUE_NAME,
   type DeliveryJobData,
 } from "../queue/delivery-queue.js";
+import type { SsrfOptions } from "../security/ssrf.js";
 import { createDeliveryProcessor } from "./delivery-processor.js";
 
 export interface StartDeliveryWorkerOptions {
@@ -18,6 +19,8 @@ export interface StartDeliveryWorkerOptions {
   requestTimeoutMs?: number;
   /** Override for tests; production uses Math.random for full jitter (D26). */
   retryRandom?: () => number;
+  /** Test seam for deterministic resolution/classification. */
+  ssrf?: SsrfOptions;
 }
 
 export interface RunningDeliveryWorker {
@@ -41,6 +44,7 @@ export async function startDeliveryWorker(
     ...(options.retryRandom === undefined
       ? {}
       : { retryRandom: options.retryRandom }),
+    ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
   });
 
   const worker = new Worker<DeliveryJobData>(DELIVERY_QUEUE_NAME, processor, {
