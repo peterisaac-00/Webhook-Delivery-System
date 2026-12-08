@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M2 — Reliability (in progress); next: M2.5 — Manual retry
+## Current milestone: M2 — Reliability (in progress); next: M2.6 — Failure tests
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -13,6 +13,11 @@
 | M1 | M1.7 — Ingest event | ✅ Done | 2026-12-06 |
 | M1 | M1.8 — Worker happy path | ✅ Done | 2026-12-06 |
 | M1 | M1.9 — Slice tests and demo | ✅ Done | 2026-12-06 |
+| M2 | M2.1 — Retry scheduler | ✅ Done | 2026-12-07 |
+| M2 | M2.2 — Status machine | ✅ Done | 2026-12-07 |
+| M2 | M2.3 — Failed state and DLQ | ✅ Done | 2026-12-07 |
+| M2 | M2.4 — Sweeper | ✅ Done | 2026-12-07 |
+| M2 | M2.5 — Manual retry | ✅ Done | 2026-12-08 |
 
 ---
 
@@ -984,3 +989,88 @@
 | Duplicate deliveries | The sweeper prevents duplicate jobs, not duplicate HTTP attempts after a crash; delivery stays at-least-once (D15). |
 | Scope | Manual retry remains M2.5 and the failure-test matrix remains M2.6. |
 | Next task | M2.5 — Manual retry. |
+
+---
+
+## M2.5 — Manual retry
+
+*Goal:* Let an operator retry a terminal `failed` delivery without losing the original failure evidence, by starting a fresh delivery cycle for the same event and endpoint.
+
+*Done when:* A failed delivery can be retried to success; the original remains for audit.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Retry route | `POST /api/v1/deliveries/:id/retry` mounted behind the existing `/deliveries` user-auth guard (D6/D7) | `BackEnd/src/http/router.ts` |
+| 2 | Retry handler | Validates the path UUID, loads the original with event/endpoint ownership scoping, rejects non-`failed` deliveries, creates the new delivery, and returns its ID (D7/D12/D18/D34) | `BackEnd/src/http/deliveries.ts` |
+| 3 | Fresh delivery cycle | The new row uses the original `event_id` and `endpoint_id` with defaults `pending`, `attempt_count = 0`, no claim, and no `next_attempt_at` (D12/D15) | `BackEnd/src/http/deliveries.ts` |
+| 4 | Queue enqueue | Enqueues the new delivery with the deterministic `jobId = delivery.id`; an enqueue failure is swallowed because the committed row is the source of truth and the sweeper recovers it (D15) | `BackEnd/src/http/deliveries.ts` |
+| 5 | Response contract | `201` with `{ "delivery_id": "<uuid>" }`; the original delivery is never modified (D12/D34) | `BackEnd/src/http/deliveries.ts` |
+| 6 | API tests | Success, original-audit preservation, non-failed conflict, cross-user and cross-owner `404`, unknown/malformed IDs, missing auth, and enqueue failure | `BackEnd/tests/http/deliveries.test.ts` |
+| 7 | End-to-end test | Starts `PROCESS_ROLE=all`, seeds a failed delivery, calls the retry route, and waits for the new delivery to reach `success` through the real worker | `BackEnd/tests/integration/manual-retry.test.ts` |
+| 8 | Test Redis isolation | Tests default to Redis database index `15` so a running dev worker cannot consume integration-test jobs from the shared queue | `BackEnd/tests/setup/env.ts`, `BackEnd/.env.example` |
+| 9 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Manual-retry contract
+
+| Item | Behavior |
+|------|----------|
+| Route | `POST /api/v1/deliveries/:id/retry` |
+| Authentication | `Authorization: Bearer <user-key>`; missing or invalid credentials return `401 unauthorized` |
+| Eligibility | Only a delivery whose current status is `failed` may be retried; `pending`, `retrying`, and `success` return `409 conflict` (D12/D18) |
+| Ownership | The original delivery is readable only when both its event and its endpoint belong to the authenticated user (D7) |
+| Non-owned and unknown | Return `404 not_found` with the same generic message, so ownership cannot be probed (D18) |
+| Malformed ID | Returns `400 validation_error` with a details issue whose path is `id` (D29) |
+| New delivery | Same `event_id` and `endpoint_id`, `status = pending`, `attempt_count = 0`, null claim fields, and null `next_attempt_at` (D12/D15) |
+| Original delivery | Remains `failed` with its full attempt history; no field is updated (D12) |
+| Enqueue | One BullMQ job for the new delivery with `jobId = delivery.id`; if Redis is unavailable the row is still committed and the sweeper recovers it (D15) |
+| Enqueue failure | The request still returns `201` with the new delivery ID (D15) |
+| Success response | `201` with `{ "delivery_id": "<uuid>" }` (D34) |
+| No uniqueness constraint | Multiple deliveries may exist for the same event/endpoint pair, as D9 requires for retry history |
+| No schema change | Reuses the existing delivery columns, claim columns, and indexes |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Failed delivery can be retried | Called the retry route for a `failed` delivery and read the new row | ✅ `201` with a new UUID; new row was `pending` with `attempt_count = 0` |
+| New delivery targets the same event/endpoint | Compared the new row's `event_id` and `endpoint_id` with the original | ✅ Both matched |
+| Original remains for audit | Re-read the original after the retry | ✅ Still `failed`, `attempt_count = 5`, with all five attempt rows |
+| Non-failed deliveries are rejected | Tried `pending`, `retrying`, and `success` originals | ✅ All `409 conflict`; no new rows or jobs |
+| Cross-user access is hidden | Called the route with another user's key | ✅ `404 not_found`; no new row or job |
+| Endpoint ownership is checked | Built a delivery whose event belonged to the caller but whose endpoint belonged to another user | ✅ `404 not_found`; no new row or job |
+| Unknown ID | Requested a random UUID | ✅ `404 not_found` |
+| Malformed ID | Requested `not-a-uuid` | ✅ `400 validation_error` with the `id` issue path |
+| Auth required | Called the route without a key | ✅ `401 unauthorized`; no new row |
+| Queue failure does not lose the retry | Used a throwing enqueuer | ✅ `201` returned; the pending row was committed for the sweeper |
+| Retry reaches success end-to-end | Integration test started the real API, worker, and sweeper against a loopback receiver | ✅ New delivery delivered the exact event payload and reached `success` with one attempt |
+| Original stays failed end-to-end | Checked the original after the worker finished | ✅ Still `failed` with five attempts |
+| Test isolation | Ran the suite with the default test Redis index | ✅ No dev-worker interference |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Suite result | `npm test` | ✅ 24 files, 249 tests passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Build | `npm run build` |
+| Run tests | `npm test` |
+| Retry a failed delivery | `POST /api/v1/deliveries/<delivery-id>/retry` with `Authorization: Bearer <user-key>` |
+| Inspect the original | `GET /api/v1/deliveries/<original-delivery-id>` |
+| Inspect the retry | `GET /api/v1/deliveries/<new-delivery-id>` and `GET /api/v1/deliveries/<new-delivery-id>/attempts` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Conflict status | D12 says only failed deliveries are eligible but does not name an error; D18's canonical conflict response is `409 conflict`. |
+| New row instead of reset | The original is never reset or reused, so the failed attempt history remains reviewable and the retry gets a fresh five-attempt budget (D12/D15). |
+| Multiple rows per pair | No `(event_id, endpoint_id)` unique constraint exists, matching D9; each retry is a separate delivery with its own attempt history. |
+| Ownership | Both the event and the endpoint are checked, consistent with the M2.3 read routes and D7. |
+| Queue failure | The handler deliberately mirrors ingestion: commit first, enqueue second, and let the 60-second sweeper recover a lost job (D15). |
+| Enqueue latency | The handler awaits the enqueue attempt but ignores its failure; a slow Redis delays the response without changing the outcome. |
+| Test isolation | `TEST_REDIS_URL` defaults to `redis://localhost:6379/15`; a dev worker using the default database `0` can no longer steal test jobs. |
+| Scope | The full delivery list, filters, and pagination remain M4.2; the failure-test matrix remains M2.6. |
+| Next task | M2.6 — Failure tests. |
