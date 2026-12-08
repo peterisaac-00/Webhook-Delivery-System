@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -17,6 +17,7 @@ import {
   readRequestBody,
   startHttpReceiver,
 } from "../support/http-receiver";
+import { TEST_SECRET_ENCRYPTION_KEY } from "../support/secrets";
 
 const prisma = createPrismaClient();
 const deliveryQueue = new DeliveryQueue(testRedisUrl);
@@ -47,6 +48,7 @@ async function startWorker(
   return startDeliveryWorker({
     prisma,
     redisUrl: testRedisUrl,
+    secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
     concurrency: 2,
     ...(options.requestTimeoutMs === undefined
       ? {}
@@ -62,14 +64,15 @@ async function createDeliveryFixture(url: string) {
     data: { email: "worker@example.com" },
   });
 
+  const signingSecret = generateSigningSecret();
   const endpoint = await prisma.endpoint.create({
     data: {
       userId: user.id,
       url,
       eventTypes: ["order.created"],
       signingSecretCiphertext: encryptSigningSecret(
-        generateSigningSecret(),
-        randomBytes(32),
+        signingSecret,
+        TEST_SECRET_ENCRYPTION_KEY,
       ),
     },
   });
@@ -91,7 +94,7 @@ async function createDeliveryFixture(url: string) {
     throw new Error("The fixture did not create a delivery");
   }
 
-  return { user, endpoint, event, delivery };
+  return { user, endpoint, event, delivery, signingSecret };
 }
 
 async function waitFor<T>(
@@ -117,11 +120,18 @@ async function waitFor<T>(
 
 describe("delivery worker", () => {
   it("delivers a pending job and records a successful attempt", async () => {
-    const received: { body?: string; eventId?: string } = {};
+    const received: {
+      body?: string;
+      eventId?: string;
+      timestamp?: string;
+      signature?: string;
+    } = {};
 
     const receiver = await startHttpReceiver(async (request, response) => {
       received.body = await readRequestBody(request);
       received.eventId = String(request.headers["x-webhook-event-id"] ?? "");
+      received.timestamp = String(request.headers["x-webhook-timestamp"] ?? "");
+      received.signature = String(request.headers["x-webhook-signature"] ?? "");
       response.writeHead(201, { "Content-Type": "text/plain" });
       response.end("accepted");
     });
@@ -129,7 +139,9 @@ describe("delivery worker", () => {
     const worker = await startWorker();
 
     try {
-      const { event, delivery } = await createDeliveryFixture(receiver.url);
+      const { event, delivery, signingSecret } = await createDeliveryFixture(
+        receiver.url,
+      );
 
       await deliveryQueue.enqueueDelivery(delivery.id);
 
@@ -141,6 +153,12 @@ describe("delivery worker", () => {
 
       expect(received.body).toBe(RAW_PAYLOAD);
       expect(received.eventId).toBe(event.id);
+      expect(received.timestamp).toMatch(/^\d+$/);
+      expect(received.signature).toBe(
+        createHmac("sha256", Buffer.from(signingSecret, "utf8"))
+          .update(`${received.timestamp}.${received.body}`, "utf8")
+          .digest("hex"),
+      );
       expect(attempt).toMatchObject({
         deliveryId: delivery.id,
         attemptNumber: 1,

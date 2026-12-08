@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M2 — Reliability (complete); next: M3.1 — Signature service
+## Current milestone: M3 — Security (M3.1 complete); next: M3.2 — SSRF validator
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -19,6 +19,7 @@
 | M2 | M2.4 — Sweeper | ✅ Done | 2026-12-07 |
 | M2 | M2.5 — Manual retry | ✅ Done | 2026-12-08 |
 | M2 | M2.6 — Failure tests | ✅ Done | 2026-12-08 |
+| M3 | M3.1 — Signature service | ✅ Done | 2026-12-08 |
 
 ---
 
@@ -1148,3 +1149,84 @@
 | Duplicate jobs | The race uses two processor invocations rather than two BullMQ jobs because `jobId = delivery.id` prevents a second queued job; this exercises the same claim path a sweeper re-add or crashed-worker recovery produces. |
 | Scope | SSRF and signature failure cases remain M3; full retry timing under a live queue remains covered by the existing worker tests. |
 | Next task | M3.1 — Signature service. |
+
+---
+
+## M3.1 — Signature service
+
+*Goal:* Sign every delivery so receivers can verify authenticity and integrity, using the documented timestamp-bound HMAC and the endpoint's complete signing secret.
+
+*Done when:* An independent verifier accepts the request.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Signature service | Computes `HMAC-SHA256(secret, <unix-seconds> + "." + rawBody)` as lowercase hex and builds the three delivery headers (D13/D25) | `BackEnd/src/deliveries/signature.ts` |
+| 2 | Delivery header wiring | Sends `X-Webhook-Event-Id`, `X-Webhook-Timestamp`, and `X-Webhook-Signature` with the exact stored `raw_payload`; the timestamp defaults to the current Unix second and is overridable in tests | `BackEnd/src/worker/delivery-request.ts` |
+| 3 | Worker-only decryption | Loads `signing_secret_ciphertext`, decrypts it immediately before signing, and passes the plaintext only into the delivery request (D4) | `BackEnd/src/worker/delivery-processor.ts` |
+| 4 | Master-key plumbing | Passes the startup `SECRET_ENCRYPTION_KEY` from runtime configuration into the worker processor | `BackEnd/src/runtime.ts`, `BackEnd/src/worker/delivery-worker.ts` |
+| 5 | Signature unit tests | Exact vector, complete `whsec_` prefix, independent HMAC verification, lowercase-hex shape, header construction, body/secret/timestamp tampering, and invalid timestamps | `BackEnd/tests/deliveries/signature.test.ts` |
+| 6 | Request tests | Verifies the timestamp and signature headers against an independent `createHmac` computation | `BackEnd/tests/worker/delivery-request.test.ts` |
+| 7 | Processor and worker tests | Proves the worker decrypts the stored ciphertext, signs with the correct secret, and keeps existing delivery behavior intact | `BackEnd/tests/worker/delivery-processor.test.ts`, `BackEnd/tests/worker/delivery-worker.test.ts`, `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 8 | Independent full-path verifier | Recomputes the signature from the create-response secret and the exact received body; also proves a changed timestamp no longer matches | `BackEnd/tests/integration/full-path.test.ts` |
+| 9 | Test secret fixture | Fixed 32-byte test master key shared by fixtures that encrypt and decrypt endpoint secrets | `BackEnd/tests/support/secrets.ts` |
+| 10 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Signature contract
+
+| Item | Behavior |
+|------|----------|
+| Algorithm | `HMAC-SHA256` |
+| Signed message | `<unix-seconds>` + `"."` + exact `raw_payload` text |
+| Secret bytes | Complete endpoint signing secret as UTF-8, including the `whsec_` prefix (D4/D13) |
+| Output | Lowercase hex, 64 characters |
+| Headers | `X-Webhook-Event-Id`, `X-Webhook-Timestamp`, `X-Webhook-Signature` (D13/D25) |
+| Timestamp | Integer Unix seconds generated for each delivery attempt at send time |
+| Body | The exact stored `raw_payload`; never re-serialized (D25) |
+| Decryption boundary | The API only encrypts; the worker decrypts immediately before signing during normal runtime (D4) |
+| Secret visibility | The plaintext secret is never sent in a header or logged |
+| Replay bind | The timestamp is part of the MAC; the documented receiver tolerance is 300 seconds (D13) |
+| Retries | Every attempt signs its own timestamp/body pair; no signature is reused |
+| Rotation | v1 has no dual-secret window; rotation remains the M4.3 route (D4) |
+| No schema change | Reuses the existing ciphertext and `secret_key_version` columns |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Documented signing string | Hard-coded independent vector for `whsec_test-secret`, timestamp `1700000000`, and body `{"hello":"world"}` matched `5485f863…d71dcc6` | ✅ Exact match |
+| Complete secret is used | Recomputed with `test-secret` (no prefix) and compared | ✅ Different signature; prefix is part of the key |
+| Lowercase hex output | Checked the signature shape | ✅ `^[0-9a-f]{64}$` |
+| Header contract | Built headers through the service and captured them at a real receiver | ✅ Event ID, decimal timestamp, and signature present |
+| Independent verifier accepts | Full-path test recomputed the signature from the create-response `signing_secret` and the exact received body | ✅ Received signature matched |
+| Timestamp is bound | Recomputed the full-path signature with timestamp + 1 | ✅ Did not match |
+| Body tampering | Changed the raw body in the unit test | ✅ Signature changed |
+| Wrong secret | Signed with a different `whsec_` value | ✅ Signature changed |
+| Worker decrypts and signs | Processor test decrypted the same fixture secret and verified the request signature independently | ✅ Matched |
+| API does not decrypt | Inspected the create path; it only generates and encrypts; decryption is called from the worker processor | ✅ Runtime decryption is worker-only |
+| Focused signature suite | `npx vitest run tests/deliveries/signature.test.ts` | ✅ 1 file, 6 tests passed |
+| Full suite | `npm test` | ✅ 26 files, 261 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Run the signature unit suite | `npx vitest run tests/deliveries/signature.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| Verify a delivery | Recompute `HMAC-SHA256(secret, timestamp + "." + body)` with the endpoint's `whsec_` secret and compare lowercase hex |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Fresh timestamp per attempt | `sendDeliveryRequest` computes the timestamp at send time, so a retry after a backoff signs a new timestamp rather than reusing a stale one. |
+| Exact body | The worker already loads `raw_payload`; signing uses that same string that is sent as the request body, preserving byte-exact verification. |
+| Test isolation | Tests use a fixed 32-byte master key (`tests/support/secrets.ts`) so fixture encryption and worker decryption agree; production still reads `SECRET_ENCRYPTION_KEY` from validated startup config. |
+| M3.4 deferral | `WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = 300` is exported for the verifier, but freshness/replay window enforcement and the CLI verifier are M3.4. |
+| Rotation | No dual-secret or master-key rotation logic was added; D4a remains an offline maintenance procedure and endpoint rotation remains M4.3. |
+| Logging | The plaintext secret is not included in headers, attempts, errors, or logs. Structured redaction is still verified in M3.3/M5.1. |
+| Scope | This slice adds signing only. SSRF validation is M3.2, the secret-handling audit is M3.3, and failure-case coverage is M3.5. |
+| Next task | M3.2 — SSRF validator. |

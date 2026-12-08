@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -79,6 +79,8 @@ describe("full delivery path", () => {
       path?: string;
       contentType?: string;
       eventId?: string;
+      timestamp?: string;
+      signature?: string;
       body?: string;
     } = {};
 
@@ -89,6 +91,12 @@ describe("full delivery path", () => {
         request.headers["content-type"] ?? "",
       );
       received.eventId = String(request.headers["x-webhook-event-id"] ?? "");
+      received.timestamp = String(
+        request.headers["x-webhook-timestamp"] ?? "",
+      );
+      received.signature = String(
+        request.headers["x-webhook-signature"] ?? "",
+      );
       received.body = await readRequestBody(request);
       response.writeHead(200, { "Content-Type": "text/plain" });
       response.end("received");
@@ -167,8 +175,28 @@ describe("full delivery path", () => {
         path: "/webhooks/orders",
         contentType: "application/json",
         eventId: event.event_id,
+        timestamp: expect.stringMatching(/^\d+$/),
+        signature: expect.stringMatching(/^[0-9a-f]{64}$/),
         body: RAW_PAYLOAD,
       });
+
+      // Independent verifier: recompute the D13 signature from the returned
+      // endpoint secret and the exact received bytes.
+      const verifiedSignature = createHmac(
+        "sha256",
+        Buffer.from(endpoint.signing_secret, "utf8"),
+      )
+        .update(`${received.timestamp}.${received.body}`, "utf8")
+        .digest("hex");
+
+      expect(received.signature).toBe(verifiedSignature);
+
+      // D13 binds the timestamp to the payload, so a stale/tampered copy fails.
+      expect(
+        createHmac("sha256", Buffer.from(endpoint.signing_secret, "utf8"))
+          .update(`${Number(received.timestamp) + 1}.${received.body}`, "utf8")
+          .digest("hex"),
+      ).not.toBe(received.signature);
 
       expect(attempt).toMatchObject({
         deliveryId: delivery.id,

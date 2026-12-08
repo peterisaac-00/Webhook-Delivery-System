@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,6 +10,9 @@ import {
   readRequestBody,
   startHttpReceiver,
 } from "../support/http-receiver";
+
+const SIGNING_SECRET = "whsec_request-test-secret";
+const TIMESTAMP = 1_700_000_000;
 
 describe("sendDeliveryRequest", () => {
   it("sends a POST with the event ID header and the exact raw payload", async () => {
@@ -31,6 +36,8 @@ describe("sendDeliveryRequest", () => {
       const result = await sendDeliveryRequest({
         url: receiver.url,
         eventId: "11111111-1111-4111-8111-111111111111",
+        signingSecret: SIGNING_SECRET,
+        timestampSeconds: TIMESTAMP,
         payload,
         timeoutMs: 1_000,
       });
@@ -44,6 +51,12 @@ describe("sendDeliveryRequest", () => {
       expect(received.headers?.["content-type"]).toBe("application/json");
       expect(received.headers?.["x-webhook-event-id"]).toBe(
         "11111111-1111-4111-8111-111111111111",
+      );
+      expect(received.headers?.["x-webhook-timestamp"]).toBe(String(TIMESTAMP));
+      expect(received.headers?.["x-webhook-signature"]).toBe(
+        createHmac("sha256", Buffer.from(SIGNING_SECRET, "utf8"))
+          .update(`${TIMESTAMP}.${payload}`, "utf8")
+          .digest("hex"),
       );
       expect(received.body).toBe(payload);
     } finally {
@@ -61,6 +74,8 @@ describe("sendDeliveryRequest", () => {
       const result = await sendDeliveryRequest({
         url: receiver.url,
         eventId: "11111111-1111-4111-8111-111111111111",
+        signingSecret: SIGNING_SECRET,
+        timestampSeconds: TIMESTAMP,
         payload: "{}",
         timeoutMs: 1_000,
       });
@@ -87,6 +102,8 @@ describe("sendDeliveryRequest", () => {
       const result = await sendDeliveryRequest({
         url: receiver.url,
         eventId: "11111111-1111-4111-8111-111111111111",
+        signingSecret: SIGNING_SECRET,
+        timestampSeconds: TIMESTAMP,
         payload: "{}",
         timeoutMs: 5_000,
       });
@@ -111,6 +128,8 @@ describe("sendDeliveryRequest", () => {
       const result = await sendDeliveryRequest({
         url: receiver.url,
         eventId: "11111111-1111-4111-8111-111111111111",
+        signingSecret: SIGNING_SECRET,
+        timestampSeconds: TIMESTAMP,
         payload: "{}",
         timeoutMs: 50,
       });
@@ -134,6 +153,8 @@ describe("sendDeliveryRequest", () => {
     const result = await sendDeliveryRequest({
       url: receiver.url,
       eventId: "11111111-1111-4111-8111-111111111111",
+      signingSecret: SIGNING_SECRET,
+      timestampSeconds: TIMESTAMP,
       payload: "{}",
       timeoutMs: 1_000,
     });

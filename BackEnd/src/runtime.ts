@@ -34,6 +34,7 @@ async function startWorkerOnly(
     const worker = await startDeliveryWorker({
       prisma,
       redisUrl: config.redisUrl,
+      secretEncryptionKey: config.secretEncryptionKey,
       concurrency: config.workerConcurrency,
     });
     // D15: the worker role owns recovery, including recovery of jobs whose
@@ -88,6 +89,7 @@ export async function startRuntime(config: AppConfig): Promise<RunningRuntime> {
     const worker = await startDeliveryWorker({
       prisma: server.prisma,
       redisUrl: config.redisUrl,
+      secretEncryptionKey: config.secretEncryptionKey,
       concurrency: config.workerConcurrency,
     });
     const sweeper = startDeliverySweeper({

@@ -1,13 +1,13 @@
+import { createWebhookSignatureHeaders } from "../deliveries/signature.js";
+
 /**
- * Delivery HTTP contract from D25:
+ * Delivery HTTP contract from D13/D25:
  *   - POST with Content-Type: application/json
  *   - body is the event's stored `raw_payload` (byte-exact, never re-serialized)
  *   - X-Webhook-Event-Id identifies the event to the receiver
+ *   - X-Webhook-Timestamp and X-Webhook-Signature bind the body to time (M3.1)
  *   - redirects are not followed
  *   - a 4,096-byte response body cap is enforced while reading
- *
- * Signing headers (X-Webhook-Timestamp, X-Webhook-Signature) are intentionally
- * absent until M3.1; the worker decrypts and signs secrets in that milestone.
  */
 export const DELIVERY_REQUEST_TIMEOUT_MS = 10_000;
 export const RESPONSE_BODY_MAX_BYTES = 4_096;
@@ -17,6 +17,10 @@ export interface SendDeliveryRequestInput {
   eventId: string;
   /** Exact event `raw_payload` text stored at ingestion. */
   payload: string;
+  /** Complete endpoint signing secret, including the `whsec_` prefix. */
+  signingSecret: string;
+  /** Override for tests; production signs with the current Unix second. */
+  timestampSeconds?: number;
   /** Override for tests; production always uses the 10-second default. */
   timeoutMs?: number;
 }
@@ -143,6 +147,8 @@ export async function sendDeliveryRequest(
   input: SendDeliveryRequestInput,
 ): Promise<DeliveryRequestResult> {
   const timeoutMs = input.timeoutMs ?? DELIVERY_REQUEST_TIMEOUT_MS;
+  const timestampSeconds =
+    input.timestampSeconds ?? Math.floor(Date.now() / 1_000);
 
   let response: Response;
 
@@ -151,7 +157,12 @@ export async function sendDeliveryRequest(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Webhook-Event-Id": input.eventId,
+        ...createWebhookSignatureHeaders({
+          secret: input.signingSecret,
+          eventId: input.eventId,
+          timestampSeconds,
+          rawBody: input.payload,
+        }),
       },
       body: input.payload,
       redirect: "manual",

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { DelayedError, type Job } from "bullmq";
 
+import { decryptSigningSecret } from "../endpoints/signing-secret.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import type { DeliveryJobData } from "../queue/delivery-queue.js";
 import {
@@ -21,6 +22,8 @@ export const DELIVERY_CLAIM_LEASE_SECONDS = 30;
 
 export interface DeliveryProcessorOptions {
   prisma: PrismaClient;
+  /** D4: AES-256-GCM master key. Only the worker decrypts or signs with it. */
+  secretEncryptionKey: Buffer;
   /** Override for tests; production always uses the 10-second default. */
   requestTimeoutMs?: number;
   /** Override for tests; production uses Math.random for full jitter (D26). */
@@ -163,7 +166,9 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
       where: { id: deliveryId },
       select: {
         event: { select: { id: true, rawPayload: true } },
-        endpoint: { select: { url: true } },
+        endpoint: {
+          select: { url: true, signingSecretCiphertext: true },
+        },
       },
     });
 
@@ -172,10 +177,18 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
       return;
     }
 
+    // D4/D13: decryption happens only here, inside the worker, immediately
+    // before signing. The plaintext never leaves this scope and is never logged.
+    const signingSecret = decryptSigningSecret(
+      delivery.endpoint.signingSecretCiphertext,
+      options.secretEncryptionKey,
+    );
+
     const result = await sendDeliveryRequest({
       url: delivery.endpoint.url,
       eventId: delivery.event.id,
       payload: delivery.event.rawPayload,
+      signingSecret,
       ...(options.requestTimeoutMs === undefined
         ? {}
         : { timeoutMs: options.requestTimeoutMs }),

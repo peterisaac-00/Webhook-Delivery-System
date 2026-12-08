@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 
 import { DelayedError, type Job } from "bullmq";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,11 @@ import {
 } from "../../src/endpoints/signing-secret";
 import type { DeliveryJobData } from "../../src/queue/delivery-queue";
 import { createDeliveryProcessor, DELIVERY_CLAIM_LEASE_SECONDS } from "../../src/worker/delivery-processor";
-import { startHttpReceiver } from "../support/http-receiver";
+import {
+  readRequestBody,
+  startHttpReceiver,
+} from "../support/http-receiver";
+import { TEST_SECRET_ENCRYPTION_KEY } from "../support/secrets";
 
 const prisma = createPrismaClient();
 const RAW_PAYLOAD = '{"hello":"world"}';
@@ -45,14 +49,15 @@ async function createDeliveryFixture(
     data: { email: `processor-${randomUUID()}@example.com` },
   });
 
+  const signingSecret = generateSigningSecret();
   const endpoint = await prisma.endpoint.create({
     data: {
       userId: user.id,
       url,
       eventTypes: ["order.created"],
       signingSecretCiphertext: encryptSigningSecret(
-        generateSigningSecret(),
-        randomBytes(32),
+        signingSecret,
+        TEST_SECRET_ENCRYPTION_KEY,
       ),
     },
   });
@@ -83,7 +88,7 @@ async function createDeliveryFixture(
     throw new Error("The fixture did not create a delivery");
   }
 
-  return { user, endpoint, event, delivery };
+  return { user, endpoint, event, delivery, signingSecret };
 }
 
 function createJob(deliveryId: string, token = "worker-token") {
@@ -100,17 +105,39 @@ function createJob(deliveryId: string, token = "worker-token") {
 
 describe("delivery processor claim and status machine", () => {
   it("claims a pending delivery, records the attempt, and clears the claim", async () => {
-    const receiver = await startHttpReceiver((_request, response) => {
+    const received: {
+      body?: string;
+      timestamp?: string;
+      signature?: string;
+    } = {};
+
+    const receiver = await startHttpReceiver(async (request, response) => {
+      received.body = await readRequestBody(request);
+      received.timestamp = String(request.headers["x-webhook-timestamp"] ?? "");
+      received.signature = String(request.headers["x-webhook-signature"] ?? "");
       response.writeHead(200, { "Content-Type": "text/plain" });
       response.end("ok");
     });
 
     try {
-      const { delivery } = await createDeliveryFixture(receiver.url);
+      const { delivery, signingSecret } = await createDeliveryFixture(
+        receiver.url,
+      );
       const { job, moveToDelayed } = createJob(delivery.id);
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       await expect(processor(job)).resolves.toBeUndefined();
+
+      expect(received.timestamp).toMatch(/^\d+$/);
+      expect(received.signature).toBe(
+        createHmac("sha256", Buffer.from(signingSecret, "utf8"))
+          .update(`${received.timestamp}.${received.body}`, "utf8")
+          .digest("hex"),
+      );
+      expect(received.body).toBe(RAW_PAYLOAD);
 
       await expect(
         prisma.deliveryAttempt.findFirstOrThrow({
@@ -164,7 +191,10 @@ describe("delivery processor claim and status machine", () => {
         claimExpiresAt,
       });
       const { job, moveToDelayed } = createJob(delivery.id);
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       await expect(processor(job)).resolves.toBeUndefined();
 
@@ -199,7 +229,10 @@ describe("delivery processor claim and status machine", () => {
         attemptCount: 5,
       });
       const { job, moveToDelayed } = createJob(delivery.id);
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       await expect(processor(job)).resolves.toBeUndefined();
 
@@ -235,7 +268,10 @@ describe("delivery processor claim and status machine", () => {
         nextAttemptAt,
       });
       const { job, moveToDelayed } = createJob(delivery.id);
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       await expect(processor(job)).rejects.toBeInstanceOf(DelayedError);
 
@@ -272,7 +308,10 @@ describe("delivery processor claim and status machine", () => {
       const { delivery } = await createDeliveryFixture(receiver.url);
       const first = createJob(delivery.id, "worker-a");
       const second = createJob(delivery.id, "worker-b");
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       await expect(
         Promise.all([processor(first.job), processor(second.job)]),
@@ -303,7 +342,10 @@ describe("delivery processor claim and status machine", () => {
         claimExpiresAt: new Date(Date.now() - 1_000),
       });
       const { job } = createJob(delivery.id);
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       await expect(processor(job)).resolves.toBeUndefined();
 
@@ -337,7 +379,10 @@ describe("delivery processor claim and status machine", () => {
       const fixture = await createDeliveryFixture(receiver.url);
       deliveryId = fixture.delivery.id;
       const { job, moveToDelayed } = createJob(deliveryId);
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       await expect(processor(job)).resolves.toBeUndefined();
 
@@ -367,6 +412,7 @@ describe("delivery processor claim and status machine", () => {
       const { job, moveToDelayed } = createJob(delivery.id);
       const processor = createDeliveryProcessor({
         prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
         retryRandom: () => 1,
       });
 

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import { DelayedError, type Job } from "bullmq";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ import { createDeliveryProcessor } from "../../src/worker/delivery-processor";
 import { RESPONSE_BODY_MAX_BYTES } from "../../src/worker/delivery-request";
 import { MAX_DELIVERY_ATTEMPTS } from "../../src/worker/retry-policy";
 import { startHttpReceiver } from "../support/http-receiver";
+import { TEST_SECRET_ENCRYPTION_KEY } from "../support/secrets";
 
 const prisma = createPrismaClient();
 const RAW_PAYLOAD = '{"hello":"world"}';
@@ -52,7 +53,7 @@ async function createDeliveryFixture(url: string) {
       eventTypes: ["order.created"],
       signingSecretCiphertext: encryptSigningSecret(
         generateSigningSecret(),
-        randomBytes(32),
+        TEST_SECRET_ENCRYPTION_KEY,
       ),
     },
   });
@@ -239,6 +240,7 @@ describe("M2.6 delivery failure matrix", () => {
     const { delivery } = await createDeliveryFixture(unreachableUrl);
     const processor = createDeliveryProcessor({
       prisma,
+      secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
       retryRandom: () => RETRY_RANDOM,
     });
 
@@ -270,6 +272,7 @@ describe("M2.6 delivery failure matrix", () => {
       const { delivery } = await createDeliveryFixture(receiver.url);
       const processor = createDeliveryProcessor({
         prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
         requestTimeoutMs: 50,
         retryRandom: () => RETRY_RANDOM,
       });
@@ -328,6 +331,7 @@ describe("M2.6 delivery failure matrix", () => {
       const { delivery } = await createDeliveryFixture(receiver.url);
       const processor = createDeliveryProcessor({
         prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
         retryRandom: () => RETRY_RANDOM,
       });
 
@@ -380,6 +384,7 @@ describe("M2.6 delivery failure matrix", () => {
       const { delivery } = await createDeliveryFixture(receiver.url);
       const processor = createDeliveryProcessor({
         prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
         retryRandom: () => RETRY_RANDOM,
       });
 
@@ -422,6 +427,7 @@ describe("M2.6 delivery failure matrix", () => {
       const { delivery } = await createDeliveryFixture(receiver.url);
       const processor = createDeliveryProcessor({
         prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
         retryRandom: () => RETRY_RANDOM,
       });
       const first = createJob(delivery.id, "worker-a");
@@ -477,7 +483,10 @@ describe("M2.6 delivery failure matrix", () => {
 
     try {
       const { delivery } = await createDeliveryFixture(receiver.url);
-      const processor = createDeliveryProcessor({ prisma });
+      const processor = createDeliveryProcessor({
+        prisma,
+        secretEncryptionKey: TEST_SECRET_ENCRYPTION_KEY,
+      });
 
       const run = await runAttempt(processor, delivery.id);
 

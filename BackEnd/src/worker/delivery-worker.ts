@@ -10,6 +10,8 @@ import { createDeliveryProcessor } from "./delivery-processor.js";
 export interface StartDeliveryWorkerOptions {
   prisma: PrismaClient;
   redisUrl: string;
+  /** D4: AES-256-GCM master key; only the worker decrypts endpoint secrets. */
+  secretEncryptionKey: Buffer;
   /** D32: BullMQ worker concurrency, validated by startup config. */
   concurrency: number;
   /** Override for tests; production always uses the 10-second default. */
@@ -32,6 +34,7 @@ export async function startDeliveryWorker(
 ): Promise<RunningDeliveryWorker> {
   const processor = createDeliveryProcessor({
     prisma: options.prisma,
+    secretEncryptionKey: options.secretEncryptionKey,
     ...(options.requestTimeoutMs === undefined
       ? {}
       : { requestTimeoutMs: options.requestTimeoutMs }),
