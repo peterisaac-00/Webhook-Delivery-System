@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M2 — Reliability (in progress); next: M2.6 — Failure tests
+## Current milestone: M2 — Reliability (complete); next: M3.1 — Signature service
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -18,6 +18,7 @@
 | M2 | M2.3 — Failed state and DLQ | ✅ Done | 2026-12-07 |
 | M2 | M2.4 — Sweeper | ✅ Done | 2026-12-07 |
 | M2 | M2.5 — Manual retry | ✅ Done | 2026-12-08 |
+| M2 | M2.6 — Failure tests | ✅ Done | 2026-12-08 |
 
 ---
 
@@ -1074,3 +1075,76 @@
 | Test isolation | `TEST_REDIS_URL` defaults to `redis://localhost:6379/15`; a dev worker using the default database `0` can no longer steal test jobs. |
 | Scope | The full delivery list, filters, and pagination remain M4.2; the failure-test matrix remains M2.6. |
 | Next task | M2.6 — Failure tests. |
+
+---
+
+## M2.6 — Failure tests
+
+*Goal:* Prove the documented failure matrix end to end: server down, timeouts, retryable and terminal HTTP results, duplicate jobs, and oversized response bodies, including backoff, retry class, final state, single execution, and the 4,096-byte read cap.
+
+*Done when:* Tests pass.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Failure matrix suite | Six focused tests drive real PostgreSQL and loopback receivers through the M2.2 processor without mocking persistence | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 2 | Server down | Closes a loopback receiver, then runs the full five-attempt cycle and checks `network_error`, retryable classification, and final `failed` | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 3 | Timeout | Uses a receiver that never answers and a 50 ms request timeout; every attempt records `timeout`, `retryable`, and the final state is `failed` | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 4 | `5xx` | A `503` receiver produces five retryable attempts with the response body recorded, then `failed` | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 5 | Non-retryable `4xx` | A `422` receiver produces one `terminal` attempt, `failed` immediately, null `next_attempt_at`, and no delayed move | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 6 | Duplicate jobs | Two processors race the same failing delivery; exactly one request, one attempt, and one delayed reschedule occur | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 7 | Oversized response | A body four times the cap is stored as exactly the first 4,096 bytes with a successful classification | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 8 | Backoff assertions | Pins full jitter to `0.5` and checks the 500/1,000/2,000/4,000 ms schedule from `next_attempt_at - created_at` in each result transaction | `BackEnd/tests/worker/failure-scenarios.test.ts` |
+| 9 | Milestone record | Deliverables, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Failure-test contract
+
+| Scenario | Expected result |
+|----------|-----------------|
+| Server down | `status_code` null, `error_code = network_error`, classification `retryable`; five attempts then `failed` (D11/D15/D26) |
+| Timeout | `status_code` null, `error_code = timeout`, classification `retryable`; five attempts then `failed` (D11/D26) |
+| `5xx` | `status_code` recorded, response body recorded, classification `retryable`; five attempts then `failed` (D11/D26) |
+| Non-retryable `4xx` | `status_code` recorded, classification `terminal`; one attempt, `failed`, no retry (D11/D27) |
+| Backoff | Attempts 1-4 schedule 1s/2s/4s/8s base slots with full jitter; attempt 5 clears `next_attempt_at` (D26) |
+| Duplicate jobs | The D15 atomic claim allows one request and one attempt per live claim; the loser has no side effects |
+| Oversized response | The stored `response_body` is exactly 4,096 bytes and the remainder is discarded (D25/D34) |
+| Attempt numbering | Attempts are contiguous 1-5, assigned in the result transaction (D15) |
+| Terminal state | `success` and `failed` are terminal; exhausted retryable deliveries end `failed` (D15) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Server down is retryable | Closed the receiver port, then ran all five attempts through the real claim | ✅ All five attempts `network_error`/`retryable`; delivery `failed`, `attempt_count = 5` |
+| Timeout is retryable | Receiver never responded; each attempt timed out after the 50 ms override | ✅ All five attempts `timeout`/`retryable`; delivery `failed` |
+| `5xx` is retryable | Receiver answered `503` with a body | ✅ All five attempts recorded `503`, response body, `retryable`; delivery `failed` |
+| Non-retryable `4xx` stops immediately | Receiver answered `422` | ✅ One `terminal` attempt; `failed`, no delayed move |
+| Backoff matches D26 | Pinned jitter to `0.5`; compared `next_attempt_at` with the attempt `created_at` inside each result transaction | ✅ Delays were approximately 500/1,000/2,000/4,000 ms |
+| Duplicate jobs stay single-execution | Two processors ran concurrently against a slow failing receiver | ✅ One HTTP request, one attempt, one delayed reschedule; loser wrote nothing |
+| Oversized body is capped | Receiver returned 16,384 bytes | ✅ Stored body was exactly 4,096 bytes; delivery `success` |
+| Focused suite | `npx vitest run tests/worker/failure-scenarios.test.ts` | ✅ 1 file, 6 tests passed |
+| Full suite | `npm test` | ✅ 25 files, 255 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Run only the failure matrix | `npx vitest run tests/worker/failure-scenarios.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Test-only slice | No production code changed; the tests verify behavior delivered by M2.1-M2.5. |
+| Processor-level timing | Tests drive the processor directly so each attempt can be asserted and made due immediately; the BullMQ end-to-end retry path remains covered by `delivery-worker.test.ts`. |
+| Backoff measurement | `next_attempt_at` and the attempt row commit in the same transaction, so the gap between them is the scheduled delay and does not depend on test runtime. |
+| Server-down simulation | A loopback receiver is closed before delivery, producing a real `ECONNREFUSED` rather than a mocked network error. |
+| Jitter injection | `retryRandom` is pinned to `0.5`, so the expected slots are exact without waiting for real backoff. |
+| Duplicate jobs | The race uses two processor invocations rather than two BullMQ jobs because `jobId = delivery.id` prevents a second queued job; this exercises the same claim path a sweeper re-add or crashed-worker recovery produces. |
+| Scope | SSRF and signature failure cases remain M3; full retry timing under a live queue remains covered by the existing worker tests. |
+| Next task | M3.1 — Signature service. |
