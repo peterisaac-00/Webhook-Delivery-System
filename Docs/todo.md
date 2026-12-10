@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M3 — Security (M3.3 complete); next: M3.4 — Verifier script
+## Current milestone: M3 — Security (M3.4 complete); next: M3.5 — Security tests
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -22,6 +22,7 @@
 | M3 | M3.1 — Signature service | ✅ Done | 2026-12-08 |
 | M3 | M3.2 — SSRF validator | ✅ Done | 2026-12-08 |
 | M3 | M3.3 — Secret handling audit | ✅ Done | 2026-12-10 |
+| M3 | M3.4 — Verifier script | ✅ Done | 2026-12-10 |
 
 ---
 
@@ -1406,3 +1407,104 @@
 | Payloads | Event payloads remain plaintext by design so signatures stay byte-exact (D25); the audit targets credentials, not user data. |
 | Request logs | No request logger exists yet, so request headers and bodies cannot reach logs before M5.1; the M5.1 tests must re-run this audit. |
 | Next task | M3.4 — Verifier script. |
+
+---
+
+## M3.4 — Verifier script
+
+*Goal:* Add `npm run verify-webhook` (the `scripts/verify-webhook` deliverable) so a captured delivery can be checked independently for signature authenticity, timestamp freshness, and tamper/replay behavior.
+
+*Done when:* Bad signature, wrong secret, stale timestamp, and tampered body are rejected.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Signature verifier | Recomputes the D13 signing string directly with `node:crypto`, validates timestamp/signature shape, enforces a symmetric freshness window, and compares the HMAC with `timingSafeEqual` | `BackEnd/src/deliveries/verify-signature.ts` |
+| 2 | Argument parser | Handles `--secret`/`--secret-file`/environment precedence, exact body sources, configurable tolerance and clock, JSON output, and help | `BackEnd/src/cli/verify-webhook-args.ts` |
+| 3 | Verifier CLI | Reads the body/secret, prints a human or JSON result without echoing credentials, and uses distinct exit codes | `BackEnd/src/cli/verify-webhook.ts` |
+| 4 | Self-test matrix | Runs real accept/reject cases: valid, boundary, bad signature, wrong secret, stale/future timestamp, tampered body/timestamp, and malformed signature | `BackEnd/src/cli/verify-webhook-self-test.ts` |
+| 5 | npm script | `npm run verify-webhook` maps to the compiled-source CLI through `tsx` | `BackEnd/package.json` |
+| 6 | Verifier unit tests | Covers the documented vector, case-insensitive hex, both freshness boundaries, replay expiry, future skew, wrong secret, tampered body/timestamp, malformed inputs, and custom tolerance | `BackEnd/tests/deliveries/verify-signature.test.ts` |
+| 7 | Argument tests | Covers all input sources, defaults, conflicts, missing values, numeric validation, and unknown arguments | `BackEnd/tests/cli/verify-webhook-args.test.ts` |
+| 8 | Self-test tests | Proves every matrix case reaches the expected verifier outcome | `BackEnd/tests/cli/verify-webhook-self-test.test.ts` |
+| 9 | CLI behavior tests | Exercises valid, bad-signature, wrong-secret, stale, tampered-body, JSON, self-test, help, usage-error, and unreadable-file paths through the real CLI runner | `BackEnd/tests/cli/verify-webhook.test.ts` |
+| 10 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md`, `Docs/decisions.md` |
+
+### Verifier contract
+
+| Item | Behavior |
+|------|----------|
+| Signed message | The same D13/D25 string as the sender: `HMAC-SHA256(secret, "<unix-seconds>.<rawBody>")`, lowercase hex |
+| Secret | The complete endpoint signing secret as UTF-8, including the `whsec_` prefix |
+| Secret sources | `--secret` wins over `--secret-file`, which wins over `WEBHOOK_SIGNING_SECRET`; using `--secret` and `--secret-file` together is an error |
+| Body sources | `--body` is used exactly as supplied; `--body-file` is read as UTF-8 byte-for-byte with no trimming; stdin is read when neither is given |
+| Signature shape | Exactly 64 hexadecimal characters; comparison is case-insensitive |
+| Freshness | `abs(now - timestamp) <= tolerance`; default tolerance is 300 seconds; both stale and future timestamps are rejected |
+| Verification order | Timestamp shape, signature shape, freshness, then constant-time MAC comparison |
+| Failure codes | `invalid_timestamp`, `invalid_signature`, `stale_timestamp`, `future_timestamp`, `signature_mismatch` |
+| Tampering | Changing the body, timestamp, or secret invalidates the MAC; the timestamp is part of the signed string |
+| Replay | A captured request is rejected after the freshness window; within-window duplicates remain a receiver deduplication concern through `X-Webhook-Event-Id` (Details §8) |
+| Output | Human-readable by default; `--json` prints `valid`, `code`, `message`, `timestamp_seconds`, `age_seconds`, and `tolerance_seconds` |
+| Secret visibility | The secret is never printed, included in JSON, or echoed in an error message |
+| Exit codes | `0` valid or self-test passed; `1` rejected or self-test failed; `2` invalid arguments or unreadable input |
+| Dependencies | No database, Redis, HTTP request, or running application is required |
+| Clock override | `--now <unix-seconds>` exists for deterministic tests and replay demonstrations; real use omits it |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Documented vector accepted | Ran the CLI with the M3.1 vector, `--secret-file`, `--body-file`, and `--now 1700000000` | ✅ `VALID webhook signature`, exit `0` |
+| Bad signature rejected | Changed the first signature character to `0` | ✅ `REJECTED (signature_mismatch)`, exit `1` |
+| Wrong secret rejected | Verified the vector with `whsec_wrong-secret` | ✅ `REJECTED (signature_mismatch)`, exit `1` |
+| Stale timestamp rejected | Verified the same request at `--now 1700000301` | ✅ `REJECTED (stale_timestamp)` at 301 seconds, exit `1` |
+| Tampered body rejected | Used a body file containing `{"hello":"tampered"}` | ✅ `REJECTED (signature_mismatch)`, exit `1` |
+| Tampered timestamp rejected | Changed the timestamp to `1700000001` while keeping the signature for `1700000000` | ✅ `REJECTED (signature_mismatch)`, exit `1` |
+| Future timestamp rejected | Self-test matrix case | ✅ `future_timestamp` |
+| Malformed signature rejected | Self-test matrix case | ✅ `invalid_signature` |
+| Freshness boundary accepted | Unit test signs timestamps exactly ±300 seconds from the clock | ✅ Both accepted |
+| JSON result | Ran a bad-signature check with `--json` | ✅ `valid: false`, `code: signature_mismatch`, no secret |
+| Secret file trimming | Secret file ended with a newline and verified successfully | ✅ Trailing newline ignored |
+| Body file exactness | Body was read without trimming and matched the signed text | ✅ Valid only with the exact body |
+| Self-test matrix | `npm run verify-webhook -- --self-test` | ✅ 9/9 cases behaved as expected |
+| Focused verifier suites | `npx vitest run tests/deliveries/verify-signature.test.ts tests/cli/verify-webhook-args.test.ts tests/cli/verify-webhook-self-test.test.ts tests/cli/verify-webhook.test.ts` | ✅ 4 files, 32 tests passed |
+| Full suite | `npm test` | ✅ 33 files, 362 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Run the accept/reject matrix | `npm run verify-webhook -- --self-test` |
+| Verify a captured request | `npm run verify-webhook -- --secret-file secret.txt --timestamp 1700000000 --signature 5485f863…d71dcc6 --body-file body.json` |
+| Verify with the env secret | `WEBHOOK_SIGNING_SECRET=whsec_... npm run verify-webhook -- --timestamp <unix> --signature <hex> --body-file body.json` (set `$env:WEBHOOK_SIGNING_SECRET` in PowerShell) |
+| Machine-readable result | Add `--json` to any verification command |
+| Run the verifier unit suite | `npx vitest run tests/deliveries/verify-signature.test.ts` |
+| Run the argument suite | `npx vitest run tests/cli/verify-webhook-args.test.ts` |
+| Run the CLI behavior suite | `npx vitest run tests/cli/verify-webhook.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+
+`--body-file` is the safest body source. If you pipe the body instead, the pipeline must be byte-exact: a trailing newline changes the signed string. A PowerShell text pipeline can add one, so use `cmd` on Windows or redirect stdin on POSIX:
+
+```powershell
+cmd /c "type body.json | npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --signature <hex>"
+```
+
+```bash
+npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --signature <hex> < body.json
+```
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Independent by construction | The verifier recomputes the HMAC directly with `node:crypto` and does not import the sender's signer, API, worker, or database; it needs only the captured secret, timestamp, signature, and exact body. |
+| Stateless replay model | Freshness limits the useful replay window. The receiver still deduplicates repeated event IDs, because a valid request can legitimately be retried inside the 300-second window. |
+| Exact bodies | Shell quoting can alter JSON; prefer `--body-file` or a byte-exact stdin redirect. Whitespace and newlines are significant, and a PowerShell text pipeline can add a trailing newline. |
+| Secret handling | `--secret-file` and `WEBHOOK_SIGNING_SECRET` avoid putting the signing secret in the process list; the verifier never writes it to output. |
+| Hex case | Uppercase hex is accepted and normalized before the constant-time comparison; senders still emit lowercase hex. |
+| Clock override | `--now` makes stale/future and replay demonstrations deterministic; it changes only the verifier's reference clock. |
+| No runtime change | No API route, worker behavior, schema, or migration changed in this slice. |
+| Next task | M3.5 — Security tests. |

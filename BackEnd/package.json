@@ -16,7 +16,8 @@
     "migrate:dev": "prisma migrate dev",
     "provision": "tsx src/cli/provision.ts",
     "provision:prod": "node dist/cli/provision.js",
-    "demo": "tsx src/cli/demo.ts"
+    "demo": "tsx src/cli/demo.ts",
+    "verify-webhook": "tsx src/cli/verify-webhook.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",
