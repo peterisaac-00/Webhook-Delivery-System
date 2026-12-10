@@ -5,6 +5,7 @@ import {
   DELIVERY_QUEUE_NAME,
   type DeliveryJobData,
 } from "../queue/delivery-queue.js";
+import { redactSecrets } from "../security/redaction.js";
 import type { SsrfOptions } from "../security/ssrf.js";
 import { createDeliveryProcessor } from "./delivery-processor.js";
 
@@ -55,12 +56,14 @@ export async function startDeliveryWorker(
   // Without listeners these EventEmitter errors would be unhandled. Structured
   // Pino logging with job/event/delivery IDs arrives in M5.1.
   worker.on("error", (error) => {
-    console.error(`Delivery worker error: ${error.message}`);
+    console.error(redactSecrets(`Delivery worker error: ${error.message}`));
   });
 
   worker.on("failed", (job, error) => {
     console.error(
-      `Delivery job ${job?.id ?? "unknown"} failed: ${error.message}`,
+      redactSecrets(
+        `Delivery job ${job?.id ?? "unknown"} failed: ${error.message}`,
+      ),
     );
   });
 

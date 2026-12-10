@@ -9,6 +9,7 @@ import { loadConfig } from "../config/env.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { provisionUserWithApiKey } from "../provisioning/provision-user.js";
 import { startRuntime, type RunningRuntime } from "../runtime.js";
+import { redactSecrets } from "../security/redaction.js";
 
 const DEMO_EVENT_TYPE = "demo.created";
 const DEMO_PAYLOAD = '{ "demo": true, "message": "Hello from the webhook delivery system" }';
@@ -226,7 +227,7 @@ async function main(): Promise<void> {
     args = parseDemoArgs(process.argv.slice(2));
   } catch (error) {
     if (error instanceof DemoArgsError) {
-      console.error(`Error: ${error.message}\n`);
+      console.error(`Error: ${redactSecrets(error.message)}\n`);
       console.error(DEMO_USAGE);
       process.exitCode = 1;
       return;
@@ -398,7 +399,9 @@ const entrypoint = process.argv[1];
 
 if (entrypoint !== undefined && import.meta.url === pathToFileURL(entrypoint).href) {
   main().catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = redactSecrets(
+      error instanceof Error ? error.message : "Unknown error",
+    );
     console.error(`Demo failed: ${message}`);
     process.exitCode = 1;
   });

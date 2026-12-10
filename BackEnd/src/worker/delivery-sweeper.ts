@@ -3,6 +3,7 @@ import {
   DELIVERY_JOB_NAME,
   type DeliveryJobData,
 } from "../queue/delivery-queue.js";
+import { redactSecrets } from "../security/redaction.js";
 import { MAX_DELIVERY_ATTEMPTS } from "./retry-policy.js";
 
 /** D15: the sweeper wakes every 60 seconds. */
@@ -179,9 +180,11 @@ export function startDeliverySweeper(
     runOnce().catch((error: unknown) => {
       // Structured logging with sweep IDs arrives in M5.1.
       console.error(
-        `Delivery sweeper failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        redactSecrets(
+          `Delivery sweeper failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        ),
       );
     });
   }, intervalMs);

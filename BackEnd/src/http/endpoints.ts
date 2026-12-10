@@ -2,10 +2,14 @@ import type { RequestHandler } from "express";
 
 import { parseCreateEndpointInput } from "../endpoints/create-endpoint.js";
 import {
+  toEndpointWithSecretResponse,
+  type EndpointResponse,
+} from "../endpoints/representation.js";
+import {
   encryptSigningSecret,
   generateSigningSecret,
 } from "../endpoints/signing-secret.js";
-import type { Endpoint, PrismaClient } from "../generated/prisma/client.js";
+import type { PrismaClient } from "../generated/prisma/client.js";
 import {
   resolveAndValidateTarget,
   SsrfBlockedError,
@@ -25,28 +29,11 @@ export interface EndpointRoutesOptions {
 }
 
 /**
- * D34 endpoint representation. It deliberately omits secret ciphertext, key
- * version, soft-delete state, and ownership.
+ * D34 endpoint representation. The shared serializer in `representation.ts`
+ * deliberately omits secret ciphertext, key version, soft-delete state, and
+ * ownership; it is re-exported here so callers keep a single public shape.
  */
-export interface EndpointResponse {
-  id: string;
-  url: string;
-  is_active: boolean;
-  event_types: string[];
-  created_at: string;
-  updated_at: string;
-}
-
-function toEndpointResponse(endpoint: Endpoint): EndpointResponse {
-  return {
-    id: endpoint.id,
-    url: endpoint.url,
-    is_active: endpoint.isActive,
-    event_types: endpoint.eventTypes,
-    created_at: endpoint.createdAt.toISOString(),
-    updated_at: endpoint.updatedAt.toISOString(),
-  };
-}
+export type { EndpointResponse };
 
 /**
  * `POST /api/v1/endpoints` (D4/D8/D29/D30/D34). The owner comes from the
@@ -106,10 +93,9 @@ export function createEndpointHandler(options: EndpointRoutesOptions): RequestHa
         },
       });
 
-      response.status(201).json({
-        ...toEndpointResponse(endpoint),
-        signing_secret: signingSecret,
-      });
+      response
+        .status(201)
+        .json(toEndpointWithSecretResponse(endpoint, signingSecret));
     } catch (error) {
       next(error);
     }

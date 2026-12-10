@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M3 — Security (M3.2 complete); next: M3.3 — Secret handling audit
+## Current milestone: M3 — Security (M3.3 complete); next: M3.4 — Verifier script
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -21,6 +21,7 @@
 | M2 | M2.6 — Failure tests | ✅ Done | 2026-12-08 |
 | M3 | M3.1 — Signature service | ✅ Done | 2026-12-08 |
 | M3 | M3.2 — SSRF validator | ✅ Done | 2026-12-08 |
+| M3 | M3.3 — Secret handling audit | ✅ Done | 2026-12-10 |
 
 ---
 
@@ -1321,3 +1322,87 @@
 | Redirects | `http.request` does not follow redirects, so a `3xx` reaches the existing terminal classifier unchanged. |
 | No schema change | Reuses the stored endpoint URL; no columns or migrations were added. |
 | Next task | M3.3 — Secret handling audit. |
+
+---
+
+## M3.3 — Secret handling audit
+
+*Goal:* Prove that endpoint signing secrets are encrypted at rest, returned only by create and (later) rotation, never present in endpoint read/update representations or error responses, and never written to logs.
+
+*Done when:* A database dump and logs contain no plaintext secrets; GET, list, and PATCH responses omit them.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Shared endpoint representation | One allowlisted D34 serializer used by create and reusable by every future endpoint route; its input type excludes ciphertext, key version, soft-delete state, and owner | `BackEnd/src/endpoints/representation.ts` |
+| 2 | Create route adoption | The create response is built only through the shared serializer, so the plaintext secret is added explicitly once and secret columns cannot be spread into the body | `BackEnd/src/http/endpoints.ts` |
+| 3 | Redaction utility | D19 credential scrubbing for `whsec_`, `whk_`, `Bearer`, and `X-Bootstrap-Key` values in free-form messages | `BackEnd/src/security/redaction.ts` |
+| 4 | Runtime log wiring | Startup, worker, sweeper, and CLI error output passes through the redactor until M5.1 replaces `console` with Pino | `BackEnd/src/main.ts`, `BackEnd/src/worker/delivery-worker.ts`, `BackEnd/src/worker/delivery-sweeper.ts`, `BackEnd/src/cli/provision.ts`, `BackEnd/src/cli/demo.ts` |
+| 5 | At-rest audit | Creates a real endpoint and event, then serializes every application table and proves neither the plaintext signing secret nor the plaintext API key appears, while the ciphertext and API key hash do | `BackEnd/tests/security/secret-handling.test.ts` |
+| 6 | Representation audit | Proves the shared serializer emits exactly the six D34 fields and drops ciphertext, key version, soft-delete, and owner even from a full Prisma row | `BackEnd/tests/security/secret-handling.test.ts` |
+| 7 | Response audit | Proves create returns the secret once, later creates do not reveal earlier secrets, delivery reads omit it, the current read/update surface returns no secret, and internal errors never echo submitted or internal values | `BackEnd/tests/security/secret-handling.test.ts` |
+| 8 | Log and config audit | Captures console output during create, forces a sweeper failure containing a secret, and checks startup validation errors never echo secret values | `BackEnd/tests/security/secret-handling.test.ts` |
+| 9 | Redactor unit tests | Exact-format secrets, multiple secrets per message, header forms, lookalike markers, and ordinary text | `BackEnd/tests/security/redaction.test.ts` |
+| 10 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Secret-handling contract
+
+| Item | Behavior |
+|------|----------|
+| Signing secret at rest | AES-256-GCM ciphertext (`iv:tag:ciphertext`, base64url parts) only; no plaintext in any table (D4) |
+| API key at rest | SHA-256 hash plus the 8-character prefix and last four characters only (D3) |
+| Create response | The six D34 endpoint fields plus `signing_secret`, exactly once (D4/D34) |
+| Rotation response | Same shape through the same helper; rotation itself is M4.3 (D4) |
+| GET, list, PATCH | Use `toEndpointResponse`; never include `signing_secret`, ciphertext, `secret_key_version`, `deleted_at`, or `user_id` (D34) |
+| Serializer input | Type-level allowlist: only the six public fields can be read, even when a full row is passed |
+| Client-supplied secrets | Rejected by the strict create schema (and the M4.3 update schema); rejected values are not echoed (D4/D29) |
+| Error responses | Internal messages and stack traces are never returned; a thrown error containing a secret produces the generic 500 body (D18) |
+| Logs | Credential-shaped values are redacted from free-form runtime error messages; secrets are never interpolated into success-path logs |
+| Startup config | Validation errors name the variable and the rule but never echo its value |
+| Event payloads | Stored as plaintext JSONB plus `raw_payload` by design; they are user data, not credentials (D25) |
+| No schema change | Reuses the existing ciphertext, key-version, and API key hash columns |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Database dump has no plaintext signing secret | Dumped `users`, `api_keys`, `endpoints`, `events`, `deliveries`, and `delivery_attempts` with `row_to_json` after a real create and ingestion | ✅ Secret absent; stored ciphertext present and decrypts to the returned secret |
+| Database dump has no plaintext API key | Same dump, comparing against the provisioning result | ✅ Plaintext absent; SHA-256 hash present |
+| Secret returned once on create | Inspected the create response keys | ✅ Exactly the six public fields plus `signing_secret` |
+| Another create does not reveal it | Created a second endpoint and scanned its response | ✅ First secret absent |
+| Read/update representations omit it | Passed a full row (ciphertext, version 3, soft-delete, owner) through the shared serializer | ✅ Exactly the six D34 fields; secret material and owner dropped |
+| Current GET/list/PATCH surface | Requested list, detail, and PATCH with a valid key | ✅ `404` (M4.3 routes) and no secret in the bodies |
+| Delivery reads omit it | Read the delivery detail and attempts endpoints for a real delivery | ✅ `200`; secret absent |
+| Client-supplied secret is rejected and not echoed | Sent `signing_secret` on create | ✅ `400 validation_error`; submitted value absent from the body |
+| Internal errors do not leak | Route that throws an error containing a generated signing secret | ✅ `500 internal_error` with the generic message; secret absent |
+| Config errors do not echo values | Invalid `SECRET_ENCRYPTION_KEY` and a too-short `BOOTSTRAP_API_KEY` | ✅ Error names the rules; neither value appears |
+| Create path does not log the secret | Spied on all console methods during a real create request | ✅ No captured call contained the secret |
+| Runtime failure logs are redacted | Forced a sweeper query failure whose message contained a generated secret | ✅ Log contained `[REDACTED]`; the secret did not appear |
+| Redactor unit contract | `npx vitest run tests/security/redaction.test.ts` | ✅ 1 file, 8 tests passed |
+| Secret-handling audit suite | `npx vitest run tests/security/secret-handling.test.ts` | ✅ 1 file, 8 tests passed |
+| Full suite | `npm test` | ✅ 29 files, 330 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Run the redactor unit suite | `npx vitest run tests/security/redaction.test.ts` |
+| Run the secret-handling audit | `npx vitest run tests/security/secret-handling.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Audit is executable | The audit is a repeatable test suite, not a one-off manual review; it fails if a secret reaches a table, representation, response, or captured log. |
+| No storage change | Signing secrets were already encrypted in M1.6; this slice adds the proof and the single safe representation path rather than new cryptography. |
+| M4.3 deferral | GET, list, PATCH, and rotate-secret are M4.3. This slice locks the serializer they must use; the temporary `404` assertion becomes `200` plus the same no-secret assertion when those routes land. |
+| Rotation | `toEndpointWithSecretResponse` is the only helper that adds `signing_secret`, so M4.3 can return it once after rotation without reintroducing secret columns. |
+| Redactor scope | The helper is a defense-in-depth filter for free-form messages, not a license to log secrets. M5.1 applies the same D19 rules through Pino's field redaction. |
+| Provisioning output | The CLI intentionally prints a newly generated API key once (`npm run provision`); that is operator output, not a runtime log. |
+| Payloads | Event payloads remain plaintext by design so signatures stay byte-exact (D25); the audit targets credentials, not user data. |
+| Request logs | No request logger exists yet, so request headers and bodies cannot reach logs before M5.1; the M5.1 tests must re-run this audit. |
+| Next task | M3.4 — Verifier script. |

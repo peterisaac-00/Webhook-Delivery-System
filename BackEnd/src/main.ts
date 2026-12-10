@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 
 import { ConfigError, loadConfig } from "./config/env.js";
 import { startRuntime } from "./runtime.js";
+import { redactSecrets } from "./security/redaction.js";
 
 function loadLocalEnvironment(): void {
   try {
@@ -21,7 +22,7 @@ export async function run(): Promise<void> {
     config = loadConfig();
   } catch (error) {
     if (error instanceof ConfigError) {
-      console.error(error.message);
+      console.error(redactSecrets(error.message));
       process.exitCode = 1;
       return;
     }
@@ -43,7 +44,9 @@ export async function run(): Promise<void> {
       );
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = redactSecrets(
+      error instanceof Error ? error.message : "Unknown error",
+    );
     console.error(`Startup failed: ${message}`);
     process.exitCode = 1;
   }
@@ -53,7 +56,9 @@ const entrypoint = process.argv[1];
 
 if (entrypoint !== undefined && import.meta.url === pathToFileURL(entrypoint).href) {
   run().catch((error: unknown) => {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    const message = redactSecrets(
+      error instanceof Error ? error.message : "Unknown error",
+    );
     console.error(`Startup failed: ${message}`);
     process.exitCode = 1;
   });

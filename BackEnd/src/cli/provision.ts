@@ -7,6 +7,7 @@ import {
   provisionUserWithApiKey,
   UserAlreadyExistsError,
 } from "../provisioning/provision-user.js";
+import { redactSecrets } from "../security/redaction.js";
 import {
   parseProvisionArgs,
   PROVISION_USAGE,
@@ -14,7 +15,7 @@ import {
 } from "./provision-args.js";
 
 function printError(message: string): void {
-  console.error(`Error: ${message}`);
+  console.error(`Error: ${redactSecrets(message)}`);
 }
 
 async function main(): Promise<void> {
