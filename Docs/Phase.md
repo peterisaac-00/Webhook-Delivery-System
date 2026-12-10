@@ -84,7 +84,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | ✅ M3.2 | SSRF validator | Validate on create/update and immediately before delivery. Resolve all A/AAAA records; block loopback, private, link-local, and unspecified IPv4/IPv6. Pin the connection to a validated IP while keeping the original hostname for HTTP Host and TLS SNI. Redirects are not followed in v1; any 3xx response is a terminal failure and is never retried. | `localhost`, `127.x`, `::1`, private ranges, link-local targets, mixed safe/blocked DNS answers, and `3xx` responses are rejected. |
 | ✅ M3.3 | Secret handling audit | Confirm secrets are encrypted at rest, returned only once on create and once on rotation, never returned by GET/list/PATCH, and never logged. | Database dump and logs contain no plaintext secrets; GET, list, and PATCH responses omit them. |
 | ✅ M3.4 | Verifier script | Add `scripts/verify-webhook` to check signature, timestamp freshness, and replay/tampering behavior. | Bad signature, wrong secret, stale timestamp, and tampered body are rejected. |
-| M3.5 | Security tests | Cover SSRF ranges, mixed safe/blocked DNS answers, pinned-IP connections that preserve Host and TLS SNI, redirects, tampered payloads, wrong secrets, and replay windows. | Tests pass. |
+| ✅ M3.5 | Security tests | Cover SSRF ranges, mixed safe/blocked DNS answers, pinned-IP connections that preserve Host and TLS SNI, redirects, tampered payloads, wrong secrets, and replay windows. | Tests pass. |
 
 **Demo:** run `npm run verify-webhook -- --self-test` (or a bad-signature capture); show it rejecting an invalid signature and an endpoint targeting `localhost`.
 

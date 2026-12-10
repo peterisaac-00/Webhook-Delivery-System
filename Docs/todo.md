@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M3 — Security (M3.4 complete); next: M3.5 — Security tests
+## Current milestone: M3 — Security complete; next: M4.1 — Event reads
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -23,6 +23,7 @@
 | M3 | M3.2 — SSRF validator | ✅ Done | 2026-12-08 |
 | M3 | M3.3 — Secret handling audit | ✅ Done | 2026-12-10 |
 | M3 | M3.4 — Verifier script | ✅ Done | 2026-12-10 |
+| M3 | M3.5 — Security tests | ✅ Done | 2026-12-10 |
 
 ---
 
@@ -1508,3 +1509,97 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Clock override | `--now` makes stale/future and replay demonstrations deterministic; it changes only the verifier's reference clock. |
 | No runtime change | No API route, worker behavior, schema, or migration changed in this slice. |
 | Next task | M3.5 — Security tests. |
+
+---
+
+## M3.5 — Security tests
+
+*Goal:* Prove the security contract adversarially: SSRF ranges, mixed safe/blocked DNS answers, pinned connections that preserve Host and TLS SNI, redirects that are never followed, and signature tampering, wrong secrets, and replay windows.
+
+*Done when:* Tests pass.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Adversarial delivery matrix | One focused suite drives the real delivery client and verifier through the whole M3 security contract without mocking transport behavior | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 2 | SSRF range matrix | Loopback, private, link-local, unspecified, IPv4/IPv6 literal, IPv4-mapped, and IPv4-compatible targets all return `ssrf_blocked` before connecting | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 3 | Hostname resolution block | `localhost` resolved to `127.0.0.1` is rejected by the real classifier | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 4 | Mixed DNS answers | Public/private IPv4, public/loopback IPv6, and public IPv4 plus link-local IPv6 answer sets all fail closed | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 5 | Pinned Host | The socket connects to the validated IP while the receiver sees the original hostname, port, and path | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 6 | Pinned TLS SNI | A real loopback TLS server observes the original hostname in the ClientHello while the socket is pinned to loopback | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 7 | IP-literal SNI | An HTTPS target that is an IP literal sends no SNI | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 8 | Redirect safety | A `302` is returned to the caller and the destination receiver is never contacted | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 9 | Signature integrity | A real delivered request is accepted by the independent verifier; a tampered payload, tampered timestamp, or wrong secret is rejected | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 10 | Replay windows | A capture is rejected as `stale_timestamp` after the 300-second window and as `future_timestamp` before its signed clock | `BackEnd/tests/security/security-scenarios.test.ts` |
+| 11 | TLS SNI recorder | Loopback TLS helper that records ClientHello server names and closes its sockets; it presents no certificate and never weakens client verification | `BackEnd/tests/support/tls-receiver.ts` |
+| 12 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Security-test contract
+
+| Item | Behavior |
+|------|----------|
+| SSRF timing | Target resolution and classification happen before any socket is opened (D14) |
+| Blocked IPv4 | `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `0.0.0.0` |
+| Blocked IPv6 | `::1`, `fc00::/7`, `fe80::/10`, `::` |
+| Normalized forms | IPv4-mapped (`::ffff:0:0/96`) and IPv4-compatible (`::/96`) addresses inherit the embedded IPv4 result |
+| Mixed answers | Any blocked A/AAAA record rejects the whole target; there is no safe-record selection |
+| Delivery error | A blocked delivery returns `ssrf_blocked`, records a terminal attempt, and is never retried (D27/D31) |
+| Pinned address | The socket connects only to the validated address list; the resolver is not consulted again during connect |
+| Host | The original hostname, including a non-default port, is sent in the `Host` header |
+| TLS SNI | The original DNS hostname is sent as SNI; an IP literal omits SNI and verifies the IP SAN |
+| Redirects | No `3xx` is followed; the response is returned and the destination is never contacted (D25/D27) |
+| Signature | `HMAC-SHA256(secret, "<unix-seconds>.<rawBody>")` is accepted by the independent verifier |
+| Tampering | Changing the payload or timestamp inside the freshness window produces `signature_mismatch` |
+| Wrong secret | A receiver using a different `whsec_` value produces `signature_mismatch` |
+| Replay | A capture used after the 300-second window produces `stale_timestamp`; one used before its signed clock produces `future_timestamp` |
+| No runtime change | This slice adds tests and a test helper only; production code, schema, and migrations are unchanged |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| SSRF ranges blocked | Sent deliveries to 17 loopback, private, link-local, unspecified, mapped, and compatible literal targets | ✅ Every result was `ssrf_blocked`; no connection was opened |
+| Resolved loopback blocked | Resolved `localhost` to `127.0.0.1` through the real classifier | ✅ `ssrf_blocked` |
+| Mixed IPv4 answers | Public `93.184.216.34` plus private `10.0.0.7` | ✅ Fail-closed `ssrf_blocked` |
+| Mixed IPv6 answers | Public `2606:2800:...` plus loopback `::1` | ✅ Fail-closed `ssrf_blocked` |
+| Mixed address families | Public IPv4 plus link-local `fe80::1` | ✅ Fail-closed `ssrf_blocked` |
+| Pinned Host preserved | Resolved `pinned.example` to loopback and read the request at a loopback receiver | ✅ Host was `pinned.example:<port>`; path and body matched |
+| Pinned TLS SNI preserved | `pinned.example` pinned to loopback; a real TLS server recorded the ClientHello | ✅ SNI was `pinned.example`, not the IP |
+| IP-literal SNI omitted | HTTPS target `https://127.0.0.1:<port>` with a permissive test classifier | ✅ TLS server recorded no SNI |
+| Redirect not followed | `302` pointed at a second loopback receiver | ✅ Caller saw `302`; destination received zero requests |
+| Genuine delivery accepted | Captured the signed request at a loopback receiver and verified it independently | ✅ `valid: true`; event ID, timestamp, and lowercase-hex signature matched |
+| Tampered payload rejected | Changed the delivered body inside the freshness window | ✅ `signature_mismatch` |
+| Tampered timestamp rejected | Incremented the delivered timestamp inside the freshness window | ✅ `signature_mismatch` |
+| Wrong secret rejected | Verified the genuine capture with `whsec_wrong-secret` | ✅ `signature_mismatch` |
+| Replay rejected | Verified the capture 301 seconds after its timestamp | ✅ `stale_timestamp` |
+| Future capture rejected | Verified the capture 301 seconds before its timestamp | ✅ `future_timestamp` |
+| Focused security suite | `npx vitest run tests/security/security-scenarios.test.ts` | ✅ 1 file, 26 tests passed |
+| Existing security suites | SSRF, signature, verifier, and secret-handling suites ran in the full suite | ✅ Passed |
+| Full suite | `npm test` | ✅ 34 files, 388 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Run the adversarial security suite | `npx vitest run tests/security/security-scenarios.test.ts` |
+| Run the supporting SSRF suite | `npx vitest run tests/security/ssrf.test.ts` |
+| Run the signature and verifier suites | `npx vitest run tests/deliveries/signature.test.ts tests/deliveries/verify-signature.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Test-only slice | No production code changed; the suite verifies behavior delivered by M3.1–M3.4. |
+| SNI observation | The TLS recorder presents no certificate, so the handshake fails immediately after the ClientHello. SNI is sent before certificate verification, so recording it proves hostname preservation without disabling certificate checks or adding a test-only bypass. |
+| Handshake failure classification | The expected handshake failure is a retryable `network_error`, which is the correct transport outcome for an unreachable or untrusted TLS peer; the test asserts the code rather than the message. |
+| Host coverage | The existing `delivery-request` pinned-connection test already covered `Host`; this slice repeats it with the security framing so the M3.5 evidence is self-contained. |
+| Redirect classification | This suite proves the transport never follows a `3xx`; the terminal single-attempt delivery outcome is already proven by `failure-scenarios.test.ts`. |
+| Signature tests | The payload is captured from the real sender and checked by the independent verifier, so a bug in signing or verification cannot hide behind a shared fixture. |
+| Replay model | Freshness limits the useful replay window; within-window duplicates remain a receiver deduplication concern through `X-Webhook-Event-Id` (Details §8). |
+| TLS helper | `tests/support/tls-receiver.ts` binds loopback only, records ClientHello names, ignores expected handshake errors, and destroys open sockets on close. |
+| Test runtime | All targets in the SSRF matrix are rejected before network I/O; the only real sockets are the loopback receiver and TLS recorder, so the suite stays fast and offline. |
+| Next task | M4.1 — Event reads. |
