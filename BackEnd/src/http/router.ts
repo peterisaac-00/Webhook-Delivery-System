@@ -11,7 +11,12 @@ import {
   type DeliveryRoutesOptions,
 } from "./deliveries.js";
 import { createEndpointHandler, type EndpointRoutesOptions } from "./endpoints.js";
-import { createEventHandler, type EventRoutesOptions } from "./events.js";
+import {
+  createEventDetailHandler,
+  createEventHandler,
+  createEventListHandler,
+  type EventRoutesOptions,
+} from "./events.js";
 
 export interface ApiRouterOptions
   extends EndpointRoutesOptions,
@@ -42,6 +47,10 @@ export function createApiRouter(options: ApiRouterOptions): Router {
 
   router.post("/endpoints", createEndpointHandler(options));
   router.post("/events", createEventHandler(options));
+
+  // M4.1: event reads are owner-scoped through the authenticated user API key.
+  router.get("/events", createEventListHandler(options));
+  router.get("/events/:id", createEventDetailHandler(options));
 
   // M2.3: the failed delivery is the DLQ, so a terminal delivery and its
   // attempts must be readable. The list route is completed in M4.2.

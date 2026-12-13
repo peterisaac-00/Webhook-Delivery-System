@@ -95,7 +95,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
-| M4.1 | Event reads | `GET /api/v1/events` and `GET /api/v1/events/:id` with owner scoping and pagination. | Users see only their own events. |
+| ✅ M4.1 | Event reads | `GET /api/v1/events` and `GET /api/v1/events/:id` with owner scoping and pagination. | Users see only their own events. |
 | M4.2 | Delivery reads | `GET /api/v1/deliveries`, `GET /api/v1/deliveries/:id`, and `GET /api/v1/deliveries/:id/attempts`, with owner scoping verified through the event and endpoint, filters, and pagination. | Status, history, and ordering are correct; cross-user reads return `404`. |
 | M4.3 | Endpoint management | Add list, detail, `PATCH`, `POST :id/rotate-secret`, and soft `DELETE`; enforce ownership, re-run SSRF validation on updates, and return the secret once after rotation. | Full endpoint CRUD and secret rotation work. |
 | M4.4 | API key management | `POST`, `GET`, and `DELETE /api/v1/api-keys`, bootstrap-only, with an explicit target `user_id` on create and no secrets in responses. | Admin flow works; user keys get `403`. |

@@ -75,8 +75,8 @@ describe("user API key authentication", () => {
       .get("/api/v1/events")
       .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
 
-    // No event handlers exist until M1.7, so passing auth reaches the 404.
-    expect(response.status).toBe(404);
+    // M4.1 adds the event list, so passing auth reaches the handler (200).
+    expect(response.status).toBe(200);
   });
 
   it("rejects a missing key with 401", async () => {

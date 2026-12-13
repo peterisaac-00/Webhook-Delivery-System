@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M3 — Security complete; next: M4.1 — Event reads
+## Current milestone: M4 — Read and Management APIs; next: M4.2 — Delivery reads
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -24,6 +24,7 @@
 | M3 | M3.3 — Secret handling audit | ✅ Done | 2026-12-10 |
 | M3 | M3.4 — Verifier script | ✅ Done | 2026-12-10 |
 | M3 | M3.5 — Security tests | ✅ Done | 2026-12-10 |
+| M4 | M4.1 — Event reads | ✅ Done | 2026-12-13 |
 
 ---
 
@@ -1603,3 +1604,82 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | TLS helper | `tests/support/tls-receiver.ts` binds loopback only, records ClientHello names, ignores expected handshake errors, and destroys open sockets on close. |
 | Test runtime | All targets in the SSRF matrix are rejected before network I/O; the only real sockets are the loopback receiver and TLS recorder, so the suite stays fast and offline. |
 | Next task | M4.1 — Event reads. |
+
+---
+
+## M4.1 — Event reads
+
+*Goal:* Expose `GET /api/v1/events` and `GET /api/v1/events/:id` with owner scoping, D17 pagination, and the D34 event representation.
+
+*Done when:* Users see only their own events.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Event read parsing | D17 `limit`/`offset` validation (defaults 20/0, max 100), UUID path parsing, and the D34 serializer | `BackEnd/src/events/read-event.ts` |
+| 2 | Event list handler | `GET /api/v1/events`: owner filter from the verified key, `created_at DESC, id DESC`, list envelope, and unpaginated `total` | `BackEnd/src/http/events.ts` |
+| 3 | Event detail handler | `GET /api/v1/events/:id`: owner-scoped lookup with a uniform `404` for other users | `BackEnd/src/http/events.ts` |
+| 4 | Routes | Both reads mounted under the existing `/events` user-auth guard | `BackEnd/src/http/router.ts` |
+| 5 | Read tests | Ownership, ordering, pagination window/total, empty list, validation, malformed IDs, and auth | `BackEnd/tests/http/events.test.ts` |
+| 6 | Auth regression | The existing "valid key reaches a user data route" assertion now expects the list handler's `200` | `BackEnd/tests/http/auth.test.ts` |
+| 7 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Event-read contract
+
+| Item | Behavior |
+|------|----------|
+| Authentication | A user API key is required; a missing or invalid key returns `401` and the bootstrap key returns `403` |
+| Ownership | `userId` is derived from the authenticated key; another user's event returns the same `404 not_found` as a missing event |
+| Representation | `id`, `type`, `payload`, `created_at`; `user_id` and `raw_payload` are never selected or returned (D34) |
+| List order | `created_at DESC, id DESC`, matching D17 |
+| Pagination | `limit` defaults to 20 and is capped at 100; `offset` defaults to 0; the response reports the requested window and the unpaginated `total` |
+| Envelope | `{ "data": [...], "pagination": { "limit", "offset", "total" } }`; an empty result is `data: []` with `total: 0` (D34) |
+| Query validation | Non-integer, zero/negative, or over-limit values return `400 validation_error` through the shared Zod handler (D18/D29) |
+| Path validation | A non-UUID `:id` returns `400 validation_error` before any database read (D29) |
+| Timestamps | `created_at` is an ISO 8601 UTC string (D34) |
+| Payload | The stored JSONB value is returned as parsed JSON; `raw_payload` stays internal for byte-exact signing |
+| No schema change | No Prisma model or migration changed; the existing `[userId, createdAt DESC]` index serves the list |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Only own events listed | Created three events for the caller and one for another user | ✅ Another user's event was absent; the caller's three were returned |
+| Newest-first ordering | Events created at `base`, `base+1s`, `base+2s` | ✅ Returned `base+2s`, `base+1s`, `base` |
+| D34 event shape | Checked every list item and the detail body | ✅ Exactly `id`, `type`, `payload`, `created_at`; no `user_id` or `raw_payload` |
+| List envelope and total | Five events, `?limit=2&offset=1` | ✅ Returned the second and third newest with `pagination {limit: 2, offset: 1, total: 5}` |
+| Past-the-end page | Same data set with `?limit=2&offset=10` | ✅ `data: []`, `total: 5` |
+| Empty list | Caller with no events | ✅ `{ data: [], pagination: { limit: 20, offset: 0, total: 0 } }` |
+| Query validation | `limit=0`, `limit=101`, `limit=2.5`, `limit=abc`, `offset=-1`, `offset=1.5` | ✅ Every case returned `400 validation_error` |
+| Detail read | Fetched an owned event by ID | ✅ `200` with the matching D34 representation |
+| Cross-user and unknown detail | Fetched the owner's event with another user's key and a random UUID | ✅ Both returned identical `404 not_found` bodies |
+| Malformed ID | Fetched `/api/v1/events/not-a-uuid` | ✅ `400 validation_error` |
+| Auth modes | Called the list without a key and with the bootstrap key | ✅ `401 unauthorized` and `403 forbidden` |
+| Focused suite | `npx vitest run tests/http/events.test.ts` | ✅ 1 file, 32 tests passed |
+| Auth regression suite | `npx vitest run tests/http/auth.test.ts tests/http/events.test.ts` | ✅ 2 files, 43 tests passed |
+| Full suite | `npm test` | ✅ 34 files, 402 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Run the event-read suite | `npx vitest run tests/http/events.test.ts` |
+| Run the auth regression suite | `npx vitest run tests/http/auth.test.ts tests/http/events.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Scope | This slice adds reads only; delivery list/filters (M4.2) and endpoint management (M4.3) remain open. |
+| Owner source | The user ID comes from the stored API-key row resolved by the auth middleware; no query or path field can override it. |
+| Stable ordering | `id DESC` is the tiebreaker when timestamps collide, so pages do not shuffle between requests (D17). |
+| List query parser | Only `limit` and `offset` are documented; other query parameters are ignored rather than rejected. |
+| Total cost | The list runs `findMany` and `count` concurrently under the same owner filter; both use the existing index. |
+| Raw payload | `raw_payload` is intentionally not exposed because it is the signing input, not part of the public event contract (D34). |
+| Payload fidelity | PostgreSQL JSONB may reorder object keys; the API returns the parsed JSON value, while byte-exact signing keeps using `raw_payload` (D28). |
+| Route order | `/events` and `/events/:id` are distinct Express routes, so the detail route cannot shadow the list. |
+| Next task | M4.2 — Delivery reads. |
