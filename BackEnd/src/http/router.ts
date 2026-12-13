@@ -11,7 +11,15 @@ import {
   createDeliveryRetryHandler,
   type DeliveryRoutesOptions,
 } from "./deliveries.js";
-import { createEndpointHandler, type EndpointRoutesOptions } from "./endpoints.js";
+import {
+  createEndpointDeleteHandler,
+  createEndpointDetailHandler,
+  createEndpointHandler,
+  createEndpointListHandler,
+  createEndpointRotateSecretHandler,
+  createEndpointUpdateHandler,
+  type EndpointRoutesOptions,
+} from "./endpoints.js";
 import {
   createEventDetailHandler,
   createEventHandler,
@@ -47,6 +55,17 @@ export function createApiRouter(options: ApiRouterOptions): Router {
   router.use("/api-keys", requireBootstrapAuth);
 
   router.post("/endpoints", createEndpointHandler(options));
+
+  // M4.3: endpoint management is owner-scoped and soft-deletes on DELETE.
+  router.get("/endpoints", createEndpointListHandler(options));
+  router.get("/endpoints/:id", createEndpointDetailHandler(options));
+  router.patch("/endpoints/:id", createEndpointUpdateHandler(options));
+  router.delete("/endpoints/:id", createEndpointDeleteHandler(options));
+  router.post(
+    "/endpoints/:id/rotate-secret",
+    createEndpointRotateSecretHandler(options),
+  );
+
   router.post("/events", createEventHandler(options));
 
   // M4.1: event reads are owner-scoped through the authenticated user API key.

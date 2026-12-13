@@ -77,10 +77,14 @@ describe("user API key authentication", () => {
     const deliveries = await request(apiApp())
       .get("/api/v1/deliveries")
       .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
+    const endpoints = await request(apiApp())
+      .get("/api/v1/endpoints")
+      .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
 
-    // The M4.1/M4.2 list handlers prove the request passed authentication.
+    // The M4.1–M4.3 list handlers prove the request passed authentication.
     expect(events.status).toBe(200);
     expect(deliveries.status).toBe(200);
+    expect(endpoints.status).toBe(200);
   });
 
   it("rejects a missing key with 401", async () => {

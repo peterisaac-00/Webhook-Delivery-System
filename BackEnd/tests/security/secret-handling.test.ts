@@ -216,10 +216,9 @@ describe("secret handling audit", () => {
     expect(withSecret.signing_secret).toBe(signingSecret);
   });
 
-  it("does not expose a secret on the current endpoint read/update surface", async () => {
-    // GET, list, and PATCH arrive in M4.3. Until then they must not fall
-    // through to a handler that could serialize the stored row; M4.3 changes
-    // the status assertion to 200 while keeping the no-secret assertion.
+  it("does not expose a secret on the endpoint read and update surface", async () => {
+    // M4.3 completes GET, list, and PATCH. None of them may serialize the
+    // stored row or return the plaintext secret generated at create time.
     const provisioned = await provision();
     const created = await createEndpoint(provisioned);
     const signingSecret = created.body.signing_secret as string;
@@ -240,7 +239,7 @@ describe("secret handling audit", () => {
     ]);
 
     for (const response of responses) {
-      expect(response.status).toBe(404);
+      expect(response.status).toBe(200);
       expect(JSON.stringify(response.body)).not.toContain(signingSecret);
     }
   });

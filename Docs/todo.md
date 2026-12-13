@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M4 — Read and Management APIs; next: M4.3 — Endpoint management
+## Current milestone: M4 — Read and Management APIs; next: M4.4 — API key management
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -26,6 +26,7 @@
 | M3 | M3.5 — Security tests | ✅ Done | 2026-12-10 |
 | M4 | M4.1 — Event reads | ✅ Done | 2026-12-13 |
 | M4 | M4.2 — Delivery reads | ✅ Done | 2026-12-13 |
+| M4 | M4.3 — Endpoint management | ✅ Done | 2026-12-13 |
 
 ---
 
@@ -1773,3 +1774,110 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Index use | The existing `deliveries(event_id)`, `deliveries(endpoint_id)`, and `deliveries(status, updated_at)` indexes serve the filters; v1 volume does not require a new ordering index, so no migration was added. |
 | Route order | `/deliveries` and `/deliveries/:id` are distinct Express routes, so the detail route cannot shadow the list. |
 | Next task | M4.3 — Endpoint management. |
+
+---
+
+## M4.3 — Endpoint management
+
+*Goal:* Complete the endpoint resource with owner-scoped list, detail, partial update, secret rotation, and soft delete, while keeping signing secrets out of every read path.
+
+*Done when:* Full endpoint CRUD and secret rotation work.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Shared endpoint validation | URL shape/transport rules and event-type normalization extracted so create and update enforce D29/D30 identically | `BackEnd/src/endpoints/validation.ts` |
+| 2 | Update request validation | Partial `PATCH` body with optional `url`, `is_active`, and `event_types`; `.strict()` rejects secrets, ownership, and server-managed fields | `BackEnd/src/endpoints/update-endpoint.ts` |
+| 3 | Endpoint query and path parsing | D17 `limit`/`offset` defaults and bounds plus UUID path validation with the `id` issue path | `BackEnd/src/endpoints/read-endpoint.ts` |
+| 4 | Endpoint list and detail | `GET /api/v1/endpoints` with owner scope, soft-delete exclusion, `created_at DESC, id DESC`, and the D34 list envelope; `GET /api/v1/endpoints/:id` with 404 for missing, non-owned, or deleted rows | `BackEnd/src/http/endpoints.ts` |
+| 5 | Endpoint update | `PATCH /api/v1/endpoints/:id` re-runs the D14/D31 SSRF check against the effective URL and returns only the D34 representation | `BackEnd/src/http/endpoints.ts` |
+| 6 | Secret rotation | `POST /api/v1/endpoints/:id/rotate-secret` generates a new secret, replaces the stored ciphertext, keeps the master-key version, and returns the plaintext exactly once | `BackEnd/src/http/endpoints.ts` |
+| 7 | Soft delete | `DELETE /api/v1/endpoints/:id` sets `deleted_at` and `is_active = false`, returns 204, and leaves delivery history intact | `BackEnd/src/http/endpoints.ts` |
+| 8 | Route wiring | Mounts all five routes behind the existing `/endpoints` user-auth guard | `BackEnd/src/http/router.ts` |
+| 9 | Endpoint management tests | List/detail ownership, pagination, validation, update rules, SSRF re-check, rotation secrecy, soft-delete retention, auth, and `404` behavior | `BackEnd/tests/http/endpoints.test.ts` |
+| 10 | Regression updates | Auth pass-through now expects the endpoint list `200`; the secret-handling audit expects the completed read/update routes to return `200` without a secret | `BackEnd/tests/http/auth.test.ts`, `BackEnd/tests/security/secret-handling.test.ts` |
+| 11 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Endpoint-management contract
+
+| Item | Behavior |
+|------|----------|
+| Authentication | User API key required; missing/invalid returns `401`, bootstrap key returns `403` |
+| Ownership | `userId` comes from the authenticated key; another user's endpoint is absent from lists and returns `404` on detail, update, rotate, and delete (D7/D18) |
+| Soft delete | Lists, detail, update, rotation, and fan-out exclude `deleted_at` rows; the row itself is retained (D16) |
+| List | `created_at DESC, id DESC` with D17 `limit` 1–100 (default 20) and `offset >= 0` (default 0); envelope `{ data, pagination: { limit, offset, total } }` (D17/D34) |
+| Representation | `id`, `url`, `is_active`, `event_types`, `created_at`, `updated_at`; secret, ciphertext, key version, owner, and `deleted_at` are never returned (D34) |
+| PATCH fields | `url`, `is_active`, and `event_types` are writable; unknown fields, `user_id`, `id`, secret fields, `secret_key_version`, `deleted_at`, and timestamps are rejected with `400 validation_error` (D4/D7/D29) |
+| PATCH semantics | Partial update: omitted fields are unchanged; event types are trimmed and de-duplicated; an empty body is a no-op returning 200 |
+| URL rules | Absolute http/https, at most 2,048 characters, no credentials or fragment; plain http only with `ALLOW_INSECURE_HTTP=true` (D29/D30) |
+| SSRF on update | The effective URL (new value or stored value) is resolved and validated on every PATCH; blocked targets return `400 ssrf_blocked`, resolution failures return `400 validation_error`, and the stored row is unchanged (D14/D31) |
+| Rotation | Returns 200 with the D34 representation plus the new plaintext `signing_secret` exactly once; the previous secret is replaced immediately and `secret_key_version` stays unchanged (D4) |
+| Rotation secrecy | GET, list, and PATCH never return the secret or ciphertext; a rotated secret is decryptable with the configured master key for the worker |
+| DELETE | Returns `204`; sets `deleted_at` and `is_active = false`; a repeated DELETE, non-owned ID, or unknown ID returns `404`; delivery rows still reference the endpoint (D16) |
+| Path validation | A non-UUID `:id` returns `400 validation_error` before any database read (D29) |
+| No schema change | The existing endpoint indexes and columns serve the routes; no migration was added |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| List is owner-scoped and hides deleted endpoints | Created two owned endpoints and one for another user, soft-deleted one, then listed | ✅ Only the remaining owned endpoint was returned; the other user's row and the deleted row were absent |
+| List ordering and pagination | Three endpoints with distinct `created_at`, requested `?limit=2&offset=1` | ✅ Returned the middle and oldest rows with `pagination {limit: 2, offset: 1, total: 3}` |
+| Empty list | Caller with no endpoints | ✅ `{ data: [], pagination: { limit: 20, offset: 0, total: 0 } }` |
+| List query validation | `limit=0/101/2.5/abc` and `offset=-1/1.5` | ✅ Every case returned `400 validation_error` |
+| Detail representation | Read a created endpoint | ✅ Exactly `id`, `url`, `is_active`, `event_types`, `created_at`, `updated_at`; no secret, ciphertext, key version, owner, or `deleted_at` |
+| Detail visibility | Another user's ID, a random UUID, and a soft-deleted endpoint | ✅ All returned the same `404 not_found` |
+| PATCH full update | Updated URL, `is_active`, and event types with duplicates and whitespace | ✅ `200` with normalized types; stored row matched; secret ciphertext and key version unchanged |
+| PATCH partial update | Sent only `is_active: false` | ✅ URL and event types were preserved |
+| PATCH empty body | Sent `{}` | ✅ `200` with the unchanged representation |
+| PATCH rejected fields | `user_id`, `id`, secret fields, `secret_key_version`, `deleted_at`, `created_at`, `updated_at` | ✅ Every case returned `400 validation_error`; owner and soft-delete state unchanged |
+| PATCH URL rules | Relative, non-http scheme, credentials, fragment, plain http, empty | ✅ Every case returned `400 validation_error`; stored URL unchanged |
+| PATCH SSRF re-check | Resolver returned a loopback address while changing the URL | ✅ `400 ssrf_blocked` with `category: loopback`; the IP was not echoed; stored URL unchanged |
+| PATCH transport policy | Plain http with `ALLOW_INSECURE_HTTP=true` | ✅ `200` with the http URL stored |
+| PATCH visibility | Another user's ID, a soft-deleted endpoint, and a random UUID | ✅ All returned `404 not_found`; the row stayed deleted and inactive |
+| Rotation | Rotated a created endpoint | ✅ `200` with the D34 fields plus `signing_secret`; ciphertext changed; master-key version unchanged; the new value decrypted to the returned secret |
+| Rotation secrecy | Read the endpoint after rotation | ✅ No secret or ciphertext in the response |
+| Repeated rotation | Rotated twice | ✅ Each response contained a different secret |
+| Rotation visibility | Another user's ID, a soft-deleted endpoint, and a random UUID | ✅ All returned `404`; the victim's ciphertext was unchanged |
+| Soft delete and history | Deleted an endpoint that had a delivery | ✅ `204`; `deleted_at` set, `is_active` false; the delivery row remained |
+| Deleted endpoint visibility | Detail and list after delete | ✅ Detail returned `404`; the list total dropped to 0 |
+| Repeated and cross-user delete | Deleted twice, then tried another user's and a random UUID | ✅ Repeated, cross-user, and unknown deletes returned `404`; malformed ID returned `400` |
+| Cross-user delete safety | Another user called DELETE on an owned endpoint | ✅ `404`; the row stayed active and not deleted |
+| Authentication | Called each new route without a key; used the bootstrap key on the list | ✅ `401 unauthorized` and `403 forbidden` |
+| Secret-handling regression | `tests/security/secret-handling.test.ts` now exercises the completed GET/list/PATCH surface | ✅ All returned `200`; none contained the plaintext secret |
+| Focused endpoint suite | `npx vitest run tests/http/endpoints.test.ts` | ✅ 1 file, 61 tests passed |
+| Focused regression suites | `npx vitest run tests/security/secret-handling.test.ts tests/http/auth.test.ts` | ✅ 2 files, 20 tests passed |
+| Full suite | `npm test` | ✅ 34 files, 462 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Run the endpoint suite | `npx vitest run tests/http/endpoints.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| List endpoints | `GET /api/v1/endpoints?limit=20&offset=0` with `Authorization: Bearer <user-key>` |
+| Read an endpoint | `GET /api/v1/endpoints/<endpoint-id>` with `Authorization: Bearer <user-key>` |
+| Update an endpoint | `PATCH /api/v1/endpoints/<endpoint-id>` with `Authorization: Bearer <user-key>` |
+| Rotate the secret | `POST /api/v1/endpoints/<endpoint-id>/rotate-secret` with `Authorization: Bearer <user-key>` |
+| Delete an endpoint | `DELETE /api/v1/endpoints/<endpoint-id>` with `Authorization: Bearer <user-key>` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Scope | This slice completes endpoint management; API-key admin routes (M4.4), the Postman collection (M4.5), and the M4 API test pass (M4.6) remain open. |
+| Shared validation | URL and event-type rules moved to `endpoints/validation.ts` so create and update cannot drift; the create behavior and its tests are unchanged. |
+| SSRF timing | PATCH re-validates the effective URL on every update, including non-URL fields. This is the strict reading of "validate on create/update"; DNS failure therefore blocks the update with `validation_error`. |
+| Empty PATCH | A `{}` body passes strict validation, re-validates the stored URL, and returns the unchanged representation with 200. No rule was added to reject no-op updates. |
+| Soft delete | DELETE uses `updateMany` scoped by owner and `deleted_at IS NULL`, so a repeated or cross-user delete cannot rewrite the row and returns 404. |
+| Secret rotation | `secret_key_version` tracks the master encryption key (D4a), not the signing secret, so rotation replaces only the ciphertext. The API still decrypts nothing. |
+| Secret visibility | Only create and rotate call `toEndpointWithSecretResponse`; list, detail, and PATCH use `toEndpointResponse`, which cannot read secret columns. |
+| Rotation window | The previous secret stops working immediately (D4); there is no dual-secret window in v1. |
+| Delivery history | Endpoint soft delete leaves deliveries and attempts untouched (D16); the events fan-out query already filters soft-deleted endpoints. |
+| Route order | `/endpoints` and `/endpoints/:id` are distinct; `POST /endpoints/:id/rotate-secret` cannot collide with `POST /endpoints`. |
+| No migration | The existing `endpoints(user_id, is_active)` and `endpoints(deleted_at)` indexes serve the list and soft-delete filters. |
+| Next task | M4.4 — API key management. |
