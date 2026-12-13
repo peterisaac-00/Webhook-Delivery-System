@@ -86,6 +86,7 @@ interface DeliveryFixtureOptions {
   endpointUserId?: string;
   status?: string;
   attemptCount?: number;
+  createdAt?: Date;
   attempts?: Array<{
     attemptNumber: number;
     statusCode: number | null;
@@ -128,6 +129,9 @@ async function createDeliveryFixture(
       endpointId: endpoint.id,
       status: options.status ?? "pending",
       attemptCount: options.attemptCount ?? 0,
+      ...(options.createdAt === undefined
+        ? {}
+        : { createdAt: options.createdAt }),
       ...(options.attempts === undefined
         ? {}
         : { attempts: { create: options.attempts } }),
@@ -143,9 +147,19 @@ function getDelivery(provisioned: ProvisionedUser, deliveryId: string) {
     .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
 }
 
-function getAttempts(provisioned: ProvisionedUser, deliveryId: string) {
+function getDeliveries(provisioned: ProvisionedUser, query = "") {
   return request(apiApp())
-    .get(`/api/v1/deliveries/${deliveryId}/attempts`)
+    .get(`/api/v1/deliveries${query}`)
+    .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
+}
+
+function getAttempts(
+  provisioned: ProvisionedUser,
+  deliveryId: string,
+  query = "",
+) {
+  return request(apiApp())
+    .get(`/api/v1/deliveries/${deliveryId}/attempts${query}`)
     .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
 }
 
@@ -154,6 +168,223 @@ function postRetry(provisioned: ProvisionedUser, deliveryId: string) {
     .post(`/api/v1/deliveries/${deliveryId}/retry`)
     .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
 }
+
+describe("GET /api/v1/deliveries", () => {
+  it("lists only the caller's deliveries newest first in the D34 envelope", async () => {
+    const owner = await provision();
+    const other = await provision("other-list-deliveries@example.com");
+    const base = Date.now() - 60_000;
+
+    const oldest = await createDeliveryFixture(owner, {
+      status: "pending",
+      createdAt: new Date(base),
+    });
+    const middle = await createDeliveryFixture(owner, {
+      status: "retrying",
+      attemptCount: 2,
+      createdAt: new Date(base + 1_000),
+    });
+    const newest = await createDeliveryFixture(owner, {
+      status: "success",
+      attemptCount: 1,
+      createdAt: new Date(base + 2_000),
+    });
+    await createDeliveryFixture(other, {
+      status: "failed",
+      attemptCount: 5,
+      createdAt: new Date(base + 3_000),
+    });
+
+    const response = await getDeliveries(owner);
+
+    expect(response.status).toBe(200);
+    expect(Object.keys(response.body).sort()).toEqual(["data", "pagination"]);
+    expect(response.body.pagination).toEqual({
+      limit: 20,
+      offset: 0,
+      total: 3,
+    });
+    expect(
+      response.body.data.map((delivery: { id: string }) => delivery.id),
+    ).toEqual([newest.delivery.id, middle.delivery.id, oldest.delivery.id]);
+    for (const delivery of response.body.data) {
+      expect(Object.keys(delivery).sort()).toEqual(DELIVERY_COLUMNS);
+    }
+    expect(response.body.data[0]).toEqual({
+      id: newest.delivery.id,
+      event_id: newest.delivery.eventId,
+      endpoint_id: newest.delivery.endpointId,
+      status: "success",
+      attempt_count: 1,
+      created_at: newest.delivery.createdAt.toISOString(),
+      updated_at: newest.delivery.updatedAt.toISOString(),
+    });
+    expect(JSON.stringify(response.body)).not.toContain(other.user.id);
+  });
+
+  it("filters by status and reports the filtered total", async () => {
+    const owner = await provision();
+    const other = await provision("other-filter-deliveries@example.com");
+    const base = Date.now() - 60_000;
+    const mk = (
+      provisioned: ProvisionedUser,
+      status: string,
+      index: number,
+    ) =>
+      createDeliveryFixture(provisioned, {
+        status,
+        createdAt: new Date(base + index * 1_000),
+      });
+
+    const pendingOne = await mk(owner, "pending", 0);
+    const success = await mk(owner, "success", 1);
+    const pendingTwo = await mk(owner, "pending", 2);
+    const failed = await mk(owner, "failed", 3);
+    await mk(other, "failed", 4);
+
+    const failedPage = await getDeliveries(owner, "?status=failed");
+    expect(failedPage.status).toBe(200);
+    expect(failedPage.body.pagination).toEqual({
+      limit: 20,
+      offset: 0,
+      total: 1,
+    });
+    expect(failedPage.body.data.map((delivery: { id: string }) => delivery.id))
+      .toEqual([failed.delivery.id]);
+
+    const pendingPage = await getDeliveries(owner, "?status=pending");
+    expect(pendingPage.status).toBe(200);
+    expect(pendingPage.body.pagination.total).toBe(2);
+    expect(
+      pendingPage.body.data.map((delivery: { id: string }) => delivery.id),
+    ).toEqual([pendingTwo.delivery.id, pendingOne.delivery.id]);
+
+    const successPage = await getDeliveries(
+      owner,
+      "?status=success&limit=1&offset=0",
+    );
+    expect(successPage.status).toBe(200);
+    expect(successPage.body.pagination).toEqual({
+      limit: 1,
+      offset: 0,
+      total: 1,
+    });
+    expect(successPage.body.data.map((delivery: { id: string }) => delivery.id))
+      .toEqual([success.delivery.id]);
+  });
+
+  it("applies limit and offset and reports the unpaginated total", async () => {
+    const owner = await provision();
+    const base = Date.now() - 60_000;
+    const deliveries = await Promise.all(
+      [0, 1, 2, 3, 4].map((index) =>
+        createDeliveryFixture(owner, {
+          createdAt: new Date(base + index * 1_000),
+        }),
+      ),
+    );
+    const newestFirst = deliveries
+      .slice()
+      .sort(
+        (left, right) =>
+          right.delivery.createdAt.getTime() -
+          left.delivery.createdAt.getTime(),
+      );
+
+    const page = await getDeliveries(owner, "?limit=2&offset=1");
+
+    expect(page.status).toBe(200);
+    expect(page.body.pagination).toEqual({ limit: 2, offset: 1, total: 5 });
+    expect(page.body.data.map((delivery: { id: string }) => delivery.id)).toEqual(
+      [newestFirst[1]!.delivery.id, newestFirst[2]!.delivery.id],
+    );
+
+    const pastEnd = await getDeliveries(owner, "?limit=2&offset=10");
+
+    expect(pastEnd.status).toBe(200);
+    expect(pastEnd.body.data).toEqual([]);
+    expect(pastEnd.body.pagination).toEqual({
+      limit: 2,
+      offset: 10,
+      total: 5,
+    });
+  });
+
+  it("returns an empty page when the caller has no deliveries", async () => {
+    const owner = await provision();
+
+    const response = await getDeliveries(owner);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      data: [],
+      pagination: { limit: 20, offset: 0, total: 0 },
+    });
+  });
+
+  it("hides deliveries whose event or endpoint belongs to another user", async () => {
+    const owner = await provision("owner@example.com");
+    const other = await provision("other@example.com");
+    await createDeliveryFixture(owner, { endpointUserId: other.user.id });
+
+    const ownerPage = await getDeliveries(owner);
+    const otherPage = await getDeliveries(other);
+
+    expect(ownerPage.status).toBe(200);
+    expect(ownerPage.body).toEqual({
+      data: [],
+      pagination: { limit: 20, offset: 0, total: 0 },
+    });
+    expect(otherPage.status).toBe(200);
+    expect(otherPage.body).toEqual({
+      data: [],
+      pagination: { limit: 20, offset: 0, total: 0 },
+    });
+  });
+
+  it.each([
+    ["limit=0", "?limit=0"],
+    ["limit above the maximum", "?limit=101"],
+    ["a fractional limit", "?limit=2.5"],
+    ["a non-numeric limit", "?limit=abc"],
+    ["a negative offset", "?offset=-1"],
+    ["a fractional offset", "?offset=1.5"],
+  ])("rejects %s with validation_error", async (_label, query) => {
+    const owner = await provision();
+
+    const response = await getDeliveries(owner, query);
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("validation_error");
+  });
+
+  it.each(["?status=unknown", "?status=Pending", "?status=pending,failed"])(
+    "rejects an undocumented status filter %s with validation_error",
+    async (query) => {
+      const owner = await provision();
+
+      const response = await getDeliveries(owner, query);
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe("validation_error");
+      expect(response.body.error.details.issues).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "status" })]),
+      );
+    },
+  );
+
+  it("requires a valid user API key", async () => {
+    const unauthenticated = await request(apiApp()).get("/api/v1/deliveries");
+    const bootstrap = await request(apiApp())
+      .get("/api/v1/deliveries")
+      .set("Authorization", `Bearer ${bootstrapApiKey}`);
+
+    expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.body.error.code).toBe("unauthorized");
+    expect(bootstrap.status).toBe(403);
+    expect(bootstrap.body.error.code).toBe("forbidden");
+  });
+});
 
 describe("GET /api/v1/deliveries/:id", () => {
   it("returns a terminal failed delivery and its five attempts for inspection", async () => {
@@ -246,6 +477,62 @@ describe("GET /api/v1/deliveries/:id", () => {
       data: [],
       pagination: { limit: 20, offset: 0, total: 0 },
     });
+  });
+
+  it("applies the documented attempts window and reports the total", async () => {
+    const owner = await provision();
+    const base = Date.now() - 10_000;
+    const attempts = [1, 2, 3, 4, 5].map((attemptNumber) => ({
+      attemptNumber,
+      statusCode: 503,
+      responseBody: "unavailable",
+      error: null,
+      errorCode: null,
+      classification: "retryable",
+      createdAt: new Date(base + attemptNumber * 1_000),
+    }));
+    const { delivery } = await createDeliveryFixture(owner, {
+      status: "failed",
+      attemptCount: 5,
+      attempts,
+    });
+
+    const page = await getAttempts(owner, delivery.id, "?limit=2&offset=1");
+
+    expect(page.status).toBe(200);
+    expect(page.body.pagination).toEqual({ limit: 2, offset: 1, total: 5 });
+    expect(
+      page.body.data.map(
+        (attempt: { attempt_number: number }) => attempt.attempt_number,
+      ),
+    ).toEqual([4, 3]);
+
+    const pastEnd = await getAttempts(owner, delivery.id, "?limit=2&offset=10");
+
+    expect(pastEnd.status).toBe(200);
+    expect(pastEnd.body.data).toEqual([]);
+    expect(pastEnd.body.pagination).toEqual({
+      limit: 2,
+      offset: 10,
+      total: 5,
+    });
+  });
+
+  it.each([
+    ["limit=0", "?limit=0"],
+    ["limit above the maximum", "?limit=101"],
+    ["a fractional limit", "?limit=2.5"],
+    ["a non-numeric limit", "?limit=abc"],
+    ["a negative offset", "?offset=-1"],
+    ["a fractional offset", "?offset=1.5"],
+  ])("rejects attempts query %s with validation_error", async (_label, query) => {
+    const owner = await provision();
+    const { delivery } = await createDeliveryFixture(owner);
+
+    const response = await getAttempts(owner, delivery.id, query);
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("validation_error");
   });
 
   it("returns 404 for a delivery owned by another user", async () => {

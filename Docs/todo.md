@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M4 — Read and Management APIs; next: M4.2 — Delivery reads
+## Current milestone: M4 — Read and Management APIs; next: M4.3 — Endpoint management
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -25,6 +25,7 @@
 | M3 | M3.4 — Verifier script | ✅ Done | 2026-12-10 |
 | M3 | M3.5 — Security tests | ✅ Done | 2026-12-10 |
 | M4 | M4.1 — Event reads | ✅ Done | 2026-12-13 |
+| M4 | M4.2 — Delivery reads | ✅ Done | 2026-12-13 |
 
 ---
 
@@ -1683,3 +1684,92 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Payload fidelity | PostgreSQL JSONB may reorder object keys; the API returns the parsed JSON value, while byte-exact signing keeps using `raw_payload` (D28). |
 | Route order | `/events` and `/events/:id` are distinct Express routes, so the detail route cannot shadow the list. |
 | Next task | M4.2 — Delivery reads. |
+
+---
+
+## M4.2 — Delivery reads
+
+*Goal:* Expose `GET /api/v1/deliveries` with D17 pagination and the documented status filter, complete both existing delivery reads with query windows, and keep owner scoping verified through the event and endpoint.
+
+*Done when:* Status, history, and ordering are correct; cross-user reads return `404`.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Delivery query parsing | D17 `limit`/`offset` validation (defaults 20/0, max 100), the documented `status` filter with D10 statuses, UUID path parsing, and the D34 serializers | `BackEnd/src/deliveries/read-delivery.ts` |
+| 2 | Delivery list handler | `GET /api/v1/deliveries`: owner filter from the verified key through both the event and the endpoint, optional status filter, `created_at DESC, id DESC`, list envelope, and unpaginated `total` | `BackEnd/src/http/deliveries.ts` |
+| 3 | Attempts pagination | `GET /api/v1/deliveries/:id/attempts` now accepts and reports the documented `limit`/`offset` window | `BackEnd/src/http/deliveries.ts` |
+| 4 | Route wiring | Mounts the delivery list under the existing `/deliveries` user-auth guard; detail, attempts, and retry stay unchanged | `BackEnd/src/http/router.ts` |
+| 5 | Delivery read tests | Ownership, ordering, status filter, pagination window/total, empty list, validation, and auth for the list; attempts window and validation | `BackEnd/tests/http/deliveries.test.ts` |
+| 6 | Auth regression | The existing "valid key reaches a user data route" assertion now also expects the delivery list's `200` | `BackEnd/tests/http/auth.test.ts` |
+| 7 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Delivery-read contract
+
+| Item | Behavior |
+|------|----------|
+| Authentication | A user API key is required; a missing or invalid key returns `401` and the bootstrap key returns `403` |
+| Ownership | `userId` is derived from the authenticated key and must match both the delivery's event and its endpoint; another user's delivery is absent from the list and returns `404` on detail |
+| Representation | Delivery `id`, `event_id`, `endpoint_id`, `status`, `attempt_count`, `created_at`, `updated_at`; claim and ownership fields are never selected or returned (D34) |
+| Attempt representation | `id`, `delivery_id`, `attempt_number`, `status_code`, `response_body`, `error`, `classification`, `created_at`; `error_code` stays internal (D34) |
+| List order | `created_at DESC, id DESC`, matching D17 |
+| Status filter | `status` accepts `pending`, `success`, `retrying`, or `failed` case-sensitively and is applied before pagination; any other value returns `400 validation_error` (D10/D17/D29) |
+| Pagination | `limit` defaults to 20 and is capped at 100; `offset` defaults to 0; both the delivery list and the attempts view report the requested window and the unpaginated `total` |
+| Envelope | `{ "data": [...], "pagination": { "limit", "offset", "total" } }`; an empty or fully filtered result is `data: []` with the matching `total` (D34) |
+| Query validation | Non-integer, zero/negative, or over-limit values return `400 validation_error` through the shared Zod handler (D18/D29) |
+| Attempt window | `limit 1-100` (default 20) and `offset >= 0` (default 0); attempts keep `created_at DESC, id DESC` and `total` is the delivery's full attempt count |
+| Path validation | A non-UUID `:id` returns `400 validation_error` before any database read (D29) |
+| Timestamps | `created_at` and `updated_at` are ISO 8601 UTC strings (D34) |
+| No schema change | No Prisma model or migration changed; the existing event, endpoint, and status indexes serve the filters |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Only own deliveries listed | Created three deliveries for the caller and one for another user | ✅ Another user's delivery was absent; the caller's three were returned |
+| Newest-first ordering | Deliveries created at `base`, `base+1s`, `base+2s` | ✅ Returned `base+2s`, `base+1s`, `base` |
+| D34 delivery shape | Checked every list item and the detail body | ✅ Exactly `id`, `event_id`, `endpoint_id`, `status`, `attempt_count`, `created_at`, `updated_at` |
+| Status filter | Filtered `pending`, `failed`, and `success` across five owned deliveries | ✅ Each filter returned only matching rows with the filtered `total` (`pending` 2, `failed` 1, `success` 1) |
+| Dual ownership | Built a delivery whose event belonged to the caller but whose endpoint belonged to another user | ✅ The delivery was absent from both users' lists (`total: 0`) |
+| List envelope and total | Five deliveries, `?limit=2&offset=1` | ✅ Returned the second and third newest with `pagination {limit: 2, offset: 1, total: 5}` |
+| Past-the-end page | Same data set with `?limit=2&offset=10` | ✅ `data: []`, `total: 5` |
+| Empty list | Caller with no deliveries | ✅ `{ data: [], pagination: { limit: 20, offset: 0, total: 0 } }` |
+| List query validation | `limit=0`, `limit=101`, `limit=2.5`, `limit=abc`, `offset=-1`, `offset=1.5` | ✅ Every case returned `400 validation_error` |
+| Status validation | `status=unknown`, `status=Pending`, and `status=pending,failed` | ✅ Every case returned `400 validation_error` with the `status` issue path |
+| Attempts window | Five attempts, `?limit=2&offset=1` | ✅ Returned attempts 4 and 3 with `pagination {limit: 2, offset: 1, total: 5}` |
+| Attempts past-the-end | Same delivery with `?limit=2&offset=10` | ✅ `data: []`, `total: 5` |
+| Attempts query validation | Same six invalid `limit`/`offset` cases | ✅ Every case returned `400 validation_error` |
+| Cross-user and unknown detail | Existing detail and attempts tests with another user's key and a random UUID | ✅ Both returned identical `404 not_found` bodies |
+| Malformed ID | Existing detail and attempts tests with `not-a-uuid` | ✅ Both returned `400 validation_error` |
+| Auth modes | Called the list without a key and with the bootstrap key | ✅ `401 unauthorized` and `403 forbidden` |
+| Focused suite | `npx vitest run tests/http/deliveries.test.ts` | ✅ 1 file, 37 tests passed |
+| Auth regression suite | `npx vitest run tests/http/auth.test.ts tests/http/deliveries.test.ts` | ✅ 2 files, 48 tests passed |
+| Full suite | `npm test` | ✅ 34 files, 424 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Run the delivery-read suite | `npx vitest run tests/http/deliveries.test.ts` |
+| Run the auth regression suite | `npx vitest run tests/http/auth.test.ts tests/http/deliveries.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| List deliveries | `GET /api/v1/deliveries?status=failed&limit=20&offset=0` with `Authorization: Bearer <user-key>` |
+| Read attempts | `GET /api/v1/deliveries/<delivery-id>/attempts?limit=20&offset=0` with `Authorization: Bearer <user-key>` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Scope | This slice completes delivery reads; endpoint management (M4.3), API-key management (M4.4), and Postman (M4.5) remain open. |
+| Documented filter only | D17 names delivery status as the filter, so `status` is the only query filter added; `event_id` and `endpoint_id` are not documented query parameters in v1. |
+| Unknown query parameters | Other query parameters are ignored rather than rejected, matching the M4.1 event list. |
+| Dual ownership | Requiring both the event and the endpoint to belong to the caller prevents a read path from trusting only one side of the relation (D7). |
+| Status values | The filter uses the D10 statuses and is case-sensitive, so a typo fails validation instead of silently returning an empty page. |
+| Attempts total | The nested `_count` reports every attempt for the delivery even when the requested window is smaller; the retry budget caps it at five. |
+| Index use | The existing `deliveries(event_id)`, `deliveries(endpoint_id)`, and `deliveries(status, updated_at)` indexes serve the filters; v1 volume does not require a new ordering index, so no migration was added. |
+| Route order | `/deliveries` and `/deliveries/:id` are distinct Express routes, so the detail route cannot shadow the list. |
+| Next task | M4.3 — Endpoint management. |

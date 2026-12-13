@@ -71,12 +71,16 @@ describe("user API key authentication", () => {
   it("lets a valid key through to user data route groups", async () => {
     const provisioned = await provision();
 
-    const response = await request(apiApp())
+    const events = await request(apiApp())
       .get("/api/v1/events")
       .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
+    const deliveries = await request(apiApp())
+      .get("/api/v1/deliveries")
+      .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`);
 
-    // M4.1 adds the event list, so passing auth reaches the handler (200).
-    expect(response.status).toBe(200);
+    // The M4.1/M4.2 list handlers prove the request passed authentication.
+    expect(events.status).toBe(200);
+    expect(deliveries.status).toBe(200);
   });
 
   it("rejects a missing key with 401", async () => {

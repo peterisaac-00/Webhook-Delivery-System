@@ -5,9 +5,68 @@ import type {
   DeliveryAttempt,
 } from "../generated/prisma/client.js";
 
-/** D17: list defaults used by the attempts view until M4.2 adds query parsing. */
-export const ATTEMPTS_DEFAULT_LIMIT = 20;
-export const ATTEMPTS_DEFAULT_OFFSET = 0;
+/** D17 list defaults shared by the delivery list and attempts view. */
+export const DELIVERIES_DEFAULT_LIMIT = 20;
+export const DELIVERIES_MAX_LIMIT = 100;
+export const DELIVERIES_DEFAULT_OFFSET = 0;
+
+/** D10: the four delivery statuses accepted by the documented status filter. */
+export const DELIVERY_STATUSES = [
+  "pending",
+  "success",
+  "retrying",
+  "failed",
+] as const;
+
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+
+export interface DeliveryListQuery {
+  limit: number;
+  offset: number;
+  status?: DeliveryStatus;
+}
+
+export interface DeliveryAttemptListQuery {
+  limit: number;
+  offset: number;
+}
+
+/**
+ * D17: `limit` defaults to 20 and is capped at 100; `offset` defaults to 0.
+ * Coercion keeps the values numeric while rejecting non-integers, negatives,
+ * and over-limit windows with the standard `validation_error` (D18/D29).
+ */
+const paginationQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(DELIVERIES_MAX_LIMIT)
+    .default(DELIVERIES_DEFAULT_LIMIT),
+  offset: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(DELIVERIES_DEFAULT_OFFSET),
+});
+
+/**
+ * D17: the only documented delivery filter is `status`; an unknown value is a
+ * request-validation failure rather than an empty page (D18/D29).
+ */
+const deliveryListQuerySchema = paginationQuerySchema.extend({
+  status: z.enum(DELIVERY_STATUSES).optional(),
+});
+
+export function parseDeliveryListQuery(query: unknown): DeliveryListQuery {
+  return deliveryListQuerySchema.parse(query);
+}
+
+export function parseDeliveryAttemptListQuery(
+  query: unknown,
+): DeliveryAttemptListQuery {
+  return paginationQuerySchema.parse(query);
+}
 
 /**
  * D29: path IDs must be valid UUIDs and malformed IDs return 400

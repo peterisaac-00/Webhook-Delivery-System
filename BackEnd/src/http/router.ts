@@ -7,6 +7,7 @@ import {
 import {
   createDeliveryAttemptsHandler,
   createDeliveryDetailHandler,
+  createDeliveryListHandler,
   createDeliveryRetryHandler,
   type DeliveryRoutesOptions,
 } from "./deliveries.js";
@@ -52,8 +53,8 @@ export function createApiRouter(options: ApiRouterOptions): Router {
   router.get("/events", createEventListHandler(options));
   router.get("/events/:id", createEventDetailHandler(options));
 
-  // M2.3: the failed delivery is the DLQ, so a terminal delivery and its
-  // attempts must be readable. The list route is completed in M4.2.
+  // M4.2: delivery reads are owner-scoped through the event and the endpoint.
+  router.get("/deliveries", createDeliveryListHandler(options));
   router.get("/deliveries/:id", createDeliveryDetailHandler(options));
   router.get(
     "/deliveries/:id/attempts",
