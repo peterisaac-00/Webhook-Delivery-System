@@ -1,0 +1,2938 @@
+{
+  "info": {
+    "_postman_id": "7e5e7d5f-5d64-4a6f-a5a4-0d9f17b3d9a1",
+    "name": "Webhook Delivery System API (M4)",
+    "description": "End-to-end Postman collection for the documented v1 routes. It covers both authentication modes (user Bearer keys on /events, /endpoints, and /deliveries; X-Bootstrap-Key on /api-keys), environment variables, positive flows, and negative cases. Run it against a local API + worker stack with the provided environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "const required = [\"baseUrl\", \"bootstrapKey\", \"userId\", \"endpointUrl\"];",
+          "const missing = required.filter(function (key) { return !pm.environment.get(key); });",
+          "if (missing.length > 0) {",
+          "  throw new Error(\"Missing required environment variables: \" + missing.join(\", \") + \". Import the Postman environment and fill in baseUrl, bootstrapKey, userId, and endpointUrl.\");",
+          "}"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "if (pm.response.code >= 400) {",
+          "  pm.test(\"D18 error envelope is present and safe\", function () {",
+          "    const body = pm.response.json();",
+          "    pm.expect(body).to.be.an(\"object\");",
+          "    pm.expect(body).to.have.property(\"error\");",
+          "    pm.expect(body.error).to.be.an(\"object\");",
+          "    pm.expect(body.error).to.have.property(\"code\").that.is.a(\"string\");",
+          "    pm.expect(body.error).to.have.property(\"message\").that.is.a(\"string\");",
+          "    pm.expect(body.error.message).to.not.match(/at\\s+.*:\\d+:\\d+/);",
+          "    pm.expect(JSON.stringify(body)).to.not.include(\"stack\");",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "01 API keys (Admin — X-Bootstrap-Key)",
+      "description": "Bootstrap-only API key administration. Creates the user key used by the rest of the collection, exercises revocation, and covers admin negative cases.",
+      "item": [
+        {
+          "name": "Create primary API key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"user_id\":\"{{userId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 201 with the D34 fields and one-time plaintext key\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"api_key\",\"created_at\",\"id\",\"last_four\",\"prefix\",\"user_id\"]);",
+                  "  pm.expect(body.user_id).to.eql(pm.environment.get(\"userId\"));",
+                  "  pm.expect(body.api_key).to.match(/^whk_[A-Za-z0-9_-]{43}$/);",
+                  "  pm.expect(body.prefix).to.eql(body.api_key.slice(4, 12));",
+                  "  pm.expect(body.last_four).to.eql(body.api_key.slice(-4));",
+                  "  pm.expect(body.created_at).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/);",
+                  "  pm.expect(body).to.not.have.property(\"key_hash\");",
+                  "  pm.environment.set(\"userApiKey\", body.api_key);",
+                  "  pm.environment.set(\"createdApiKeyId\", body.id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create disposable API key for revocation test",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"user_id\":\"{{userId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 201 with a new unrelated plaintext key\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.api_key).to.match(/^whk_[A-Za-z0-9_-]{43}$/);",
+                  "  pm.expect(body.api_key).to.not.eql(pm.environment.get(\"userApiKey\"));",
+                  "  pm.environment.set(\"disposableApiKey\", body.api_key);",
+                  "  pm.environment.set(\"disposableApiKeyId\", body.id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Use disposable API key before deletion",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{disposableApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 200 and the D34 empty-list-capable envelope\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"data\", \"pagination\"]);",
+                  "  pm.expect(body.data).to.be.an(\"array\");",
+                  "  pm.expect(body.pagination).to.include({ limit: 20, offset: 0 });",
+                  "  pm.expect(body.pagination.total).to.be.a(\"number\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete disposable API key",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys/{{disposableApiKeyId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"hard-deletes the key with 204\", function () {",
+                  "  pm.response.to.have.status(204);",
+                  "  pm.expect(pm.response.text()).to.eql(\"\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reuse deleted API key is rejected",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{disposableApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 401 unauthorized\", function () {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unauthorized\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Repeat delete of API key returns 404",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys/{{disposableApiKeyId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List API keys",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys?limit=20&offset=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns D34 metadata only, with pagination and no secrets\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"data\", \"pagination\"]);",
+                  "  pm.expect(body.pagination).to.include({ limit: 20, offset: 0 });",
+                  "  pm.expect(body.pagination.total).to.be.a(\"number\");",
+                  "  pm.expect(body.data).to.be.an(\"array\");",
+                  "  body.data.forEach(function (key) { pm.expect(Object.keys(key).sort()).to.eql([\"created_at\",\"id\",\"last_four\",\"prefix\",\"user_id\"]); });",
+                  "  const ids = body.data.map(function (key) { return key.id; });",
+                  "  pm.expect(ids).to.include(pm.environment.get(\"createdApiKeyId\"));",
+                  "  pm.expect(ids).to.not.include(pm.environment.get(\"disposableApiKeyId\"));",
+                  "  const serialized = JSON.stringify(body);",
+                  "  pm.expect(serialized).to.not.include(pm.environment.get(\"userApiKey\"));",
+                  "  pm.expect(serialized).to.not.include(\"key_hash\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List API keys — invalid limit",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys?limit=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create API key — malformed user_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"user_id\":\"not-a-uuid\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create API key — unknown user_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"user_id\":\"11111111-1111-4111-8111-111111111111\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create API key — rejects injected key metadata",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"user_id\":\"{{userId}}\",\"api_key\":\"whk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "  pm.expect(pm.response.text()).to.not.include(\"whk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\")",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete API key — malformed id",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys/not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete API key — unknown id",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys/11111111-1111-4111-8111-111111111111"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 Endpoints (User — Bearer)",
+      "description": "Full endpoint CRUD and secret rotation for the authenticated owner, including SSRF, transport-policy, strict-body, secret-omission, and soft-delete checks.",
+      "item": [
+        {
+          "name": "Create endpoint",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"{{endpointUrl}}\",\"is_active\":true,\"event_types\":[\"order.created\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 201 with the D34 fields and signing_secret once\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"created_at\",\"event_types\",\"id\",\"is_active\",\"signing_secret\",\"updated_at\",\"url\"]);",
+                  "  pm.expect(body.url).to.eql(pm.environment.get(\"endpointUrl\"));",
+                  "  pm.expect(body.is_active).to.eql(true);",
+                  "  pm.expect(body.event_types).to.eql([\"order.created\"]);",
+                  "  pm.expect(body.signing_secret).to.match(/^whsec_[A-Za-z0-9_-]{43}$/);",
+                  "  pm.expect(body.created_at).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/);",
+                  "  pm.expect(body).to.not.have.property(\"user_id\");",
+                  "  pm.expect(body).to.not.have.property(\"signing_secret_ciphertext\");",
+                  "  pm.expect(body).to.not.have.property(\"secret_key_version\");",
+                  "  pm.environment.set(\"endpointId\", body.id);",
+                  "  pm.environment.set(\"endpointSecret\", body.signing_secret);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List endpoints",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints?limit=20&offset=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the owner endpoint in the D34 envelope without secrets\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"data\", \"pagination\"]);",
+                  "  pm.expect(body.pagination).to.include({ limit: 20, offset: 0 });",
+                  "  pm.expect(body.pagination.total).to.be.a(\"number\");",
+                  "  body.data.forEach(function (endpoint) { pm.expect(Object.keys(endpoint).sort()).to.eql([\"created_at\",\"event_types\",\"id\",\"is_active\",\"updated_at\",\"url\"]); });",
+                  "  const ids = body.data.map(function (endpoint) { return endpoint.id; });",
+                  "  pm.expect(ids).to.include(pm.environment.get(\"endpointId\"));",
+                  "  pm.expect(JSON.stringify(body)).to.not.include(pm.environment.get(\"endpointSecret\"));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get endpoint detail",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the D34 representation and never the secret\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"created_at\",\"event_types\",\"id\",\"is_active\",\"updated_at\",\"url\"]);",
+                  "  pm.expect(body.id).to.eql(pm.environment.get(\"endpointId\"));",
+                  "  pm.expect(body.url).to.eql(pm.environment.get(\"endpointUrl\"));",
+                  "  pm.expect(body.is_active).to.eql(true);",
+                  "  pm.expect(body.event_types).to.eql([\"order.created\"]);",
+                  "  pm.expect(JSON.stringify(body)).to.not.include(pm.environment.get(\"endpointSecret\"));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update endpoint (trim and deduplicate event_types)",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"event_types\":[\" order.created \",\"order.shipped\",\"order.created\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 200 with normalized event_types and no secret\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"created_at\",\"event_types\",\"id\",\"is_active\",\"updated_at\",\"url\"]);",
+                  "  pm.expect(body.event_types).to.eql([\"order.created\", \"order.shipped\"]);",
+                  "  pm.expect(body.url).to.eql(pm.environment.get(\"endpointUrl\"));",
+                  "  pm.expect(body.is_active).to.eql(true);",
+                  "  pm.expect(JSON.stringify(body)).to.not.include(pm.environment.get(\"endpointSecret\"));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rotate endpoint signing secret",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}/rotate-secret"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the rotated secret once and never the old secret\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"created_at\",\"event_types\",\"id\",\"is_active\",\"signing_secret\",\"updated_at\",\"url\"]);",
+                  "  pm.expect(body.signing_secret).to.match(/^whsec_[A-Za-z0-9_-]{43}$/);",
+                  "  pm.expect(body.signing_secret).to.not.eql(pm.environment.get(\"endpointSecret\"));",
+                  "  pm.expect(body.id).to.eql(pm.environment.get(\"endpointId\"));",
+                  "  pm.environment.set(\"rotatedEndpointSecret\", body.signing_secret);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get endpoint after secret rotation",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"keeps both old and rotated secrets out of reads\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"created_at\",\"event_types\",\"id\",\"is_active\",\"updated_at\",\"url\"]);",
+                  "  const serialized = JSON.stringify(body);",
+                  "  pm.expect(serialized).to.not.include(pm.environment.get(\"endpointSecret\"));",
+                  "  pm.expect(serialized).to.not.include(pm.environment.get(\"rotatedEndpointSecret\"));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create disposable endpoint",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"{{endpointUrl}}\",\"is_active\":false,\"event_types\":[\"unused.event\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 201 for an inactive unused endpoint\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.is_active).to.eql(false);",
+                  "  pm.expect(body.event_types).to.eql([\"unused.event\"]);",
+                  "  pm.expect(body.signing_secret).to.match(/^whsec_[A-Za-z0-9_-]{43}$/);",
+                  "  pm.environment.set(\"disposableEndpointId\", body.id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete disposable endpoint (soft delete)",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{disposableEndpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 204 with an empty body\", function () {",
+                  "  pm.response.to.have.status(204);",
+                  "  pm.expect(pm.response.text()).to.eql(\"\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get deleted endpoint returns 404",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{disposableEndpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Repeat delete of endpoint returns 404",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{disposableEndpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create endpoint — missing url",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"event_types\":[\"order.created\"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create endpoint — rejects user_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"{{endpointUrl}}\",\"user_id\":\"{{userId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create endpoint — rejects client-supplied signing_secret",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"{{endpointUrl}}\",\"signing_secret\":\"whsec_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "  pm.expect(pm.response.text()).to.not.include(\"whsec_\")",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create endpoint — rejects plain http by default",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"http://example.com/webhook\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create endpoint — rejects empty event type",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"{{endpointUrl}}\",\"event_types\":[\"   \"]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create endpoint — blocks SSRF localhost target",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"https://localhost/webhook\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 ssrf_blocked\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"ssrf_blocked\");",
+                  "  pm.expect(body.error.message).to.eql(\"Endpoint URL is not allowed\");",
+                  "  pm.expect(body.error.details).to.have.property(\"category\", \"loopback\");",
+                  "  pm.expect(JSON.stringify(body)).to.not.include(\"127.0.0.1\");",
+                  "  pm.expect(JSON.stringify(body)).to.not.include(\"::1\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List endpoints — invalid limit",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints?limit=101"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update endpoint — rejects injected signing_secret",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"signing_secret\":\"whsec_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "  pm.expect(pm.response.text()).to.not.include(\"whsec_\")",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update endpoint — rejects plain http URL",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"url\":\"http://example.com/webhook\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get endpoint — malformed id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get endpoint — unknown id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/11111111-1111-4111-8111-111111111111"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update endpoint — unknown id",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/11111111-1111-4111-8111-111111111111",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"is_active\":true}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Rotate endpoint secret — unknown id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/11111111-1111-4111-8111-111111111111/rotate-secret"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 Events (User — Bearer)",
+      "description": "Event ingestion, fan-out, D34 event reads, raw/media-type validation, body-size limits, and path/query negative cases.",
+      "item": [
+        {
+          "name": "Ingest event matching one endpoint",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"type\":\"order.created\",\"payload\":{\"order_id\":\"ord_123\",\"amount\":42}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 202 with the event_id and delivery_count\", function () {",
+                  "  pm.response.to.have.status(202);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"delivery_count\", \"event_id\"]);",
+                  "  pm.expect(body.event_id).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);",
+                  "  pm.expect(body.delivery_count).to.eql(1);",
+                  "  pm.environment.set(\"eventId\", body.event_id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event with array payload and zero matching endpoints",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"type\":\"order.ignored\",\"payload\":[{\"sku\":\"A-1\"},{\"sku\":\"A-2\"}]}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 202 with delivery_count 0\", function () {",
+                  "  pm.response.to.have.status(202);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.delivery_count).to.eql(0);",
+                  "  pm.expect(body.event_id).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);",
+                  "  pm.expect(body.event_id).to.not.eql(pm.environment.get(\"eventId\"));",
+                  "  pm.environment.set(\"unmatchedEventId\", body.event_id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List events",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events?limit=20&offset=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the D34 envelope with only D34 event fields\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"data\", \"pagination\"]);",
+                  "  pm.expect(body.pagination).to.include({ limit: 20, offset: 0 });",
+                  "  pm.expect(body.pagination.total).to.be.a(\"number\");",
+                  "  body.data.forEach(function (event) { pm.expect(Object.keys(event).sort()).to.eql([\"created_at\",\"id\",\"payload\",\"type\"]); });",
+                  "  const ids = body.data.map(function (event) { return event.id; });",
+                  "  pm.expect(ids).to.include(pm.environment.get(\"eventId\"));",
+                  "  pm.expect(ids).to.include(pm.environment.get(\"unmatchedEventId\"));",
+                  "  pm.expect(JSON.stringify(body)).to.not.include(\"raw_payload\");",
+                  "  pm.expect(JSON.stringify(body)).to.not.include(\"user_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get event detail",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events/{{eventId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the D34 event representation\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"created_at\",\"id\",\"payload\",\"type\"]);",
+                  "  pm.expect(body.id).to.eql(pm.environment.get(\"eventId\"));",
+                  "  pm.expect(body.type).to.eql(\"order.created\");",
+                  "  pm.expect(body.payload).to.eql({ order_id: \"ord_123\", amount: 42 });",
+                  "  pm.expect(body.created_at).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/);",
+                  "  pm.expect(body).to.not.have.property(\"raw_payload\");",
+                  "  pm.expect(body).to.not.have.property(\"user_id\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get event detail with array payload",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events/{{unmatchedEventId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the stored JSON array payload\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.type).to.eql(\"order.ignored\");",
+                  "  pm.expect(body.payload).to.eql([{ sku: \"A-1\" }, { sku: \"A-2\" }]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event — missing type",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"payload\":{\"hello\":\"world\"}}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event — missing payload",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"type\":\"order.created\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event — rejects client-supplied identifiers",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"type\":\"order.created\",\"payload\":{\"hello\":\"world\"},\"event_id\":\"11111111-1111-4111-8111-111111111111\",\"user_id\":\"{{userId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event — rejects primitive payload",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"type\":\"order.created\",\"payload\":\"not-an-object\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event — rejects non-JSON media type",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/plain",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"type\":\"order.created\",\"payload\":{\"hello\":\"world\"}}",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 415 unsupported_media_type\", function () {",
+                  "  pm.response.to.have.status(415);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unsupported_media_type\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event — rejects malformed JSON",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"type\":\"order.created\",\"payload\":",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ingest event — rejects body over 1 MiB",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events",
+            "body": {
+              "mode": "raw",
+              "raw": "{{oversizedEventBody}}",
+              "options": {
+                "raw": {
+                  "language": "text"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set(\"oversizedEventBody\", JSON.stringify({",
+                  "  type: \"order.created\",",
+                  "  payload: { data: \"x\".repeat(1048577) }",
+                  "}));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 413 payload_too_large\", function () {",
+                  "  pm.response.to.have.status(413);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"payload_too_large\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List events — invalid limit",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events?limit=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List events — invalid offset",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events?offset=-1"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get event — malformed id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events/not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get event — unknown id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events/11111111-1111-4111-8111-111111111111"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 Deliveries (User — Bearer)",
+      "description": "Review the worker-processed delivery, attempts, filters/pagination, manual retry of the failed delivery, and negative cases. Uses endpointUrl (example.com by default), which returns a terminal 404 so the delivery becomes failed.",
+      "item": [
+        {
+          "name": "List deliveries and locate the event delivery",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries?limit=100&offset=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the D34 envelope and locates the delivery for the ingested event\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"data\", \"pagination\"]);",
+                  "  pm.expect(body.pagination).to.include({ limit: 100, offset: 0 });",
+                  "  pm.expect(body.pagination.total).to.be.a(\"number\");",
+                  "  pm.expect(body.data).to.be.an(\"array\");",
+                  "  body.data.forEach(function (delivery) { pm.expect(Object.keys(delivery).sort()).to.eql([\"attempt_count\",\"created_at\",\"endpoint_id\",\"event_id\",\"id\",\"status\",\"updated_at\"]); });",
+                  "  const target = body.data.find(function (delivery) { return delivery.event_id === pm.environment.get(\"eventId\"); });",
+                  "  pm.expect(target, \"delivery for the ingested event\").to.be.an(\"object\");",
+                  "  pm.expect(target.endpoint_id).to.eql(pm.environment.get(\"endpointId\"));",
+                  "  pm.environment.set(\"deliveryId\", target.id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Wait for worker and get failed delivery",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/{{deliveryId}}"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const configured = Number(pm.environment.get(\"deliveryWaitMs\"));",
+                  "const waitMs = Number.isFinite(configured) && configured >= 0 ? configured : 5000;",
+                  "setTimeout(function () {}, waitMs);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"shows the terminal failed delivery with one attempt\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"attempt_count\",\"created_at\",\"endpoint_id\",\"event_id\",\"id\",\"status\",\"updated_at\"]);",
+                  "  pm.expect(body.id).to.eql(pm.environment.get(\"deliveryId\"));",
+                  "  pm.expect(body.event_id).to.eql(pm.environment.get(\"eventId\"));",
+                  "  pm.expect(body.endpoint_id).to.eql(pm.environment.get(\"endpointId\"));",
+                  "  pm.expect(body.status).to.eql(\"failed\");",
+                  "  pm.expect(body.attempt_count).to.eql(1);",
+                  "  pm.expect(body.created_at).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/);",
+                  "  pm.expect(body.updated_at).to.match(/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$/);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List failed deliveries",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries?status=failed&limit=20&offset=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"filters to failed deliveries and includes the target\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"data\", \"pagination\"]);",
+                  "  pm.expect(body.pagination).to.include({ limit: 20, offset: 0 });",
+                  "  pm.expect(body.data).to.be.an(\"array\");",
+                  "  body.data.forEach(function (delivery) { pm.expect(delivery.status).to.eql(\"failed\"); });",
+                  "  const ids = body.data.map(function (delivery) { return delivery.id; });",
+                  "  pm.expect(ids).to.include(pm.environment.get(\"deliveryId\"));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List deliveries with a one-item pagination window",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries?status=failed&limit=1&offset=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"applies the requested limit and reports the filtered total\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.pagination).to.include({ limit: 1, offset: 0 });",
+                  "  pm.expect(body.pagination.total).to.be.at.least(1);",
+                  "  pm.expect(body.data).to.have.lengthOf(1);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery attempts",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/{{deliveryId}}/attempts?limit=20&offset=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns the D34 attempts envelope with a terminal attempt\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"data\", \"pagination\"]);",
+                  "  pm.expect(body.pagination).to.include({ limit: 20, offset: 0 });",
+                  "  pm.expect(body.pagination.total).to.be.at.least(1);",
+                  "  pm.expect(body.data).to.have.lengthOf.at.least(1);",
+                  "  body.data.forEach(function (attempt) { pm.expect(Object.keys(attempt).sort()).to.eql([\"attempt_number\",\"classification\",\"created_at\",\"delivery_id\",\"error\",\"id\",\"response_body\",\"status_code\"]); });",
+                  "  const attempt = body.data[0];",
+                  "  pm.expect(attempt.delivery_id).to.eql(pm.environment.get(\"deliveryId\"));",
+                  "  pm.expect(attempt.attempt_number).to.eql(1);",
+                  "  pm.expect(attempt.status_code).to.be.a(\"number\");",
+                  "  pm.expect(attempt.classification).to.eql(\"terminal\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Retry failed delivery",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/{{deliveryId}}/retry"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 201 with a new delivery id\", function () {",
+                  "  pm.response.to.have.status(201);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"delivery_id\"]);",
+                  "  pm.expect(body.delivery_id).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);",
+                  "  pm.expect(body.delivery_id).to.not.eql(pm.environment.get(\"deliveryId\"));",
+                  "  pm.environment.set(\"retryDeliveryId\", body.delivery_id);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get manually retried delivery",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/{{retryDeliveryId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"creates a new delivery for the same event and endpoint\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(Object.keys(body).sort()).to.eql([\"attempt_count\",\"created_at\",\"endpoint_id\",\"event_id\",\"id\",\"status\",\"updated_at\"]);",
+                  "  pm.expect(body.id).to.eql(pm.environment.get(\"retryDeliveryId\"));",
+                  "  pm.expect(body.event_id).to.eql(pm.environment.get(\"eventId\"));",
+                  "  pm.expect(body.endpoint_id).to.eql(pm.environment.get(\"endpointId\"));",
+                  "  pm.expect([\"pending\", \"retrying\", \"success\", \"failed\"]).to.include(body.status);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List deliveries — invalid status filter",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries?status=unknown"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List deliveries — invalid limit",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries?limit=0"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List deliveries — invalid offset",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries?offset=-1"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery attempts — invalid limit",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/{{deliveryId}}/attempts?limit=101"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery — malformed id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/not-a-uuid"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery — unknown id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/11111111-1111-4111-8111-111111111111"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery attempts — malformed id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/not-a-uuid/attempts"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get delivery attempts — unknown id",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/11111111-1111-4111-8111-111111111111/attempts"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Retry delivery — malformed id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/not-a-uuid/retry"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 400 validation_error\", function () {",
+                  "  pm.response.to.have.status(400);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"validation_error\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Retry delivery — unknown id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/deliveries/11111111-1111-4111-8111-111111111111/retry"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05 Auth boundaries (401 vs 403)",
+      "description": "Verifies user-key routes reject missing/invalid credentials with 401 and the bootstrap key with 403; admin routes reject the reverse with the matching codes.",
+      "item": [
+        {
+          "name": "User route without credentials returns 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/events"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 401 unauthorized\", function () {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unauthorized\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "User route with unknown key returns 401",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer whk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 401 unauthorized\", function () {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unauthorized\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "User route with malformed Authorization returns 401",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Token {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 401 unauthorized\", function () {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unauthorized\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Bootstrap key on user route returns 403",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 403 forbidden\", function () {",
+                  "  pm.response.to.have.status(403);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"forbidden\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin route without credentials returns 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/v1/api-keys"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 401 unauthorized\", function () {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unauthorized\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin route with wrong bootstrap key returns 401",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "wrong-bootstrap-key-that-is-at-least-32-chars",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 401 unauthorized\", function () {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unauthorized\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin route with user key in X-Bootstrap-Key returns 403",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 403 forbidden\", function () {",
+                  "  pm.response.to.have.status(403);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"forbidden\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Admin route with user key in Authorization returns 403",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"user_id\":\"{{userId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 403 forbidden\", function () {",
+                  "  pm.response.to.have.status(403);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"forbidden\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06 Cleanup",
+      "description": "Removes the primary endpoint (soft delete) and API key (hard delete) created by this run and verifies both operations.",
+      "item": [
+        {
+          "name": "Delete primary endpoint",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 204\", function () {",
+                  "  pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Confirm primary endpoint is gone",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/endpoints/{{endpointId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 404 not_found\", function () {",
+                  "  pm.response.to.have.status(404);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"not_found\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete primary API key",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "X-Bootstrap-Key",
+                "value": "{{bootstrapKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/api-keys/{{createdApiKeyId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 204\", function () {",
+                  "  pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Confirm primary API key is revoked",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{userApiKey}}",
+                "type": "text"
+              }
+            ],
+            "url": "{{baseUrl}}/api/v1/events"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"returns 401 unauthorized\", function () {",
+                  "  pm.response.to.have.status(401);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.nested.property(\"error.code\", \"unauthorized\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

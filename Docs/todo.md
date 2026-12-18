@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M4 — Read and Management APIs; next: M4.5 — Postman collection
+## Current milestone: M4 — Read and Management APIs; next: M4.6 — API tests
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -28,6 +28,7 @@
 | M4 | M4.2 — Delivery reads | ✅ Done | 2026-12-13 |
 | M4 | M4.3 — Endpoint management | ✅ Done | 2026-12-13 |
 | M4 | M4.4 — API key management | ✅ Done | 2026-12-18 |
+| M4 | M4.5 — Postman collection | ✅ Done | 2026-12-18 |
 
 ---
 
@@ -1968,3 +1969,84 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Pagination convention | API-key list reuses the D17 coercion and bounds behavior of the other list endpoints; invalid query values map to the standard D18 `validation_error`. |
 | Scope | This slice completes API-key management; the Postman collection (M4.5) and M4 API test pass (M4.6) remain open. |
 | Next task | M4.5 — Postman collection. |
+
+---
+
+## M4.5 — Postman collection
+
+*Goal:* Provide an importable Postman collection and environment that exercise the complete documented v1 API surface, both auth modes, environment variables, and negative cases end-to-end.
+
+*Done when:* Collection runs end-to-end.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Postman collection | Collection v2.1 with 6 folders and 81 requests covering all 16 documented routes, both auth modes, happy paths, and negative cases | `Postman/webhook-delivery-system.postman_collection.json` |
+| 2 | Local environment template | Environment variables for `baseUrl`, `bootstrapKey`, `userId`, `endpointUrl`, `deliveryWaitMs`, and runtime-captured IDs/secrets (placeholders only) | `Postman/local.postman_environment.json` |
+| 3 | Collection-level scripts | Pre-request guard for required environment variables; test guard for the D18 error envelope and stack-trace safety on every error response | `Postman/webhook-delivery-system.postman_collection.json` |
+| 4 | API-key folder | Bootstrap auth: create/list/delete, one-time plaintext, metadata-only list, revocation, malformed/unknown IDs, strict body validation | `Postman/webhook-delivery-system.postman_collection.json` |
+| 5 | Endpoint folder | User auth: create/list/detail/update/rotate-secret/soft-delete, D34 shapes, secret omission, SSRF block, transport policy, strict bodies, path/query errors | `Postman/webhook-delivery-system.postman_collection.json` |
+| 6 | Event and delivery folders | Ingestion, zero-fan-out array payload, event reads, delivery/attempts reads, status filter, pagination, worker terminal failure, manual retry, validation/media-type/size/path/query errors | `Postman/webhook-delivery-system.postman_collection.json` |
+| 7 | Auth-boundary and cleanup folders | User/admin token confusion (`401` vs `403`) and end-of-run endpoint/API-key cleanup with revocation checks | `Postman/webhook-delivery-system.postman_collection.json` |
+| 8 | Collection guide | Import steps, prerequisites, environment variables, Postman/Newman commands, config assumptions, and coverage summary | `Postman/README.md` |
+| 9 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Postman-collection contract
+
+| Item | Behavior |
+|------|----------|
+| Schema | Postman Collection v2.1 and Postman environment format |
+| Routes | Covers all 16 documented routes: 6 endpoint routes, 3 event routes, 4 delivery/attempt/retry routes, and 3 API-key routes |
+| Auth modes | User routes use `Authorization: Bearer {{userApiKey}}`; admin routes use `X-Bootstrap-Key: {{bootstrapKey}}`; boundary folder checks `401` and `403` |
+| Required environment | `baseUrl`, `bootstrapKey`, `userId`, `endpointUrl`; optional `deliveryWaitMs` (default 5000) |
+| Runtime variables | Captures created key/endpoint/event/delivery IDs and one-time secrets from responses into the environment; no credentials are committed |
+| User setup | A seed user is provisioned with `npm run provision` and its `user_id` is set as `userId`; the collection creates its own user API keys through the admin route |
+| Endpoint target | `endpointUrl` defaults to public `https://example.com/webhook`; it must pass SSRF validation and return a terminal non-2xx (example.com returns `404`) so the delivery reaches `failed` for the manual-retry positive path |
+| Config assumption | `ALLOW_INSECURE_HTTP=false` (default), so the plain-`http` negative case expects `400 validation_error`; `https://localhost/webhook` deterministically returns `400 ssrf_blocked` |
+| Ordering | Folders run in collection order: admin key setup, endpoint lifecycle, event lifecycle, delivery/retry, auth boundaries, cleanup |
+| Sessions and timing | Worker must be running (`PROCESS_ROLE=all`); the delivery detail request waits `deliveryWaitMs` before asserting the worker-produced terminal failure |
+| Error assertions | Request-level assertions check status and canonical code; collection-level test checks the D18 envelope shape and absence of stack traces on every `4xx`/`5xx` |
+| Cleanup | Final folder soft-deletes the primary endpoint and hard-deletes the primary API key, then confirms `404` and `401`; events and delivery history remain per v1 retention rules |
+| No app change | No production code, schema, migration, or npm script changed; the collection runs against the existing API/worker stack |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Collection imports and parses | Validated both JSON files and ran them with Newman 6.2.3 against the local API + worker stack | ✅ Parsed and executed |
+| Every documented route covered | Counted route requests in the 81-request collection against the 16 documented routes | ✅ All 16 routes exercised with success and negative requests |
+| Both auth modes covered | User requests use Bearer keys; admin requests use `X-Bootstrap-Key`; auth-boundary folder tests missing/invalid key and wrong credential type | ✅ `401` and `403` assertions passed |
+| Environment variables work | Imported the local environment template, supplied `bootstrapKey`, `userId`, `baseUrl`, and `endpointUrl`, and captured runtime IDs/secrets via `pm.environment.set` | ✅ Full run resolved all variables |
+| API-key flow | Created primary and disposable keys, listed metadata, deleted disposable key, reused it, and repeated delete | ✅ `201`, `200`, `204`, `401`, `404` as expected |
+| Endpoint flow | Created, listed, read, patched, rotated secret, read again, created/deleted disposable endpoint, and ran SSRF/http/strict/ID negatives | ✅ All assertions passed; secrets omitted from reads |
+| Event flow | Ingested matching object event and zero-match array event, read list/detail, exercised `400`/`415`/`413` and path/query errors | ✅ All assertions passed |
+| Delivery and retry flow | Worker delivered to example.com and returned terminal `404`; collection waited, verified failed delivery and attempt, filtered/paginated, and manually retried | ✅ Failed delivery had one terminal attempt; retry returned a new `delivery_id` |
+| Cleanup and revocation | Collection deleted primary endpoint and API key and retried access | ✅ Endpoint `404`; deleted key `401` |
+| Full Newman run | `npx --yes newman@6.2.3 run Postman/webhook-delivery-system.postman_collection.json -e <filled-env>` | ✅ 81 requests, 135 assertions, 0 failures |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Existing test suite | Not modified by this slice; last verified at M4.4 | ✅ 35 files, 480 tests passed |
+
+### Commands
+
+| Step | Command |
+|------|---------|
+| Start dependencies | `docker compose -f Infra/docker-compose.yml up -d --wait` |
+| Seed a Postman user | `cd BackEnd; npm run provision -- --email postman@example.com --name "Postman"` |
+| Start API and worker | `cd BackEnd; npm run build; npm start` (or `npm run dev`) |
+| Run in Postman | Import `Postman/webhook-delivery-system.postman_collection.json` and `Postman/local.postman_environment.json`, fill `bootstrapKey` and `userId`, then run the collection |
+| Run with Newman | `npx --yes newman@6.2.3 run Postman/webhook-delivery-system.postman_collection.json -e <filled-environment.json>` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| No committed secrets | The committed environment template leaves `bootstrapKey` and `userId` empty and marks runtime secrets as secret type; filled environments are local only. |
+| Seed user | The API has no user-creation route; `userId` must come from `npm run provision` or an existing database row. |
+| Worker dependency | The collection intentionally exercises asynchronous delivery, attempts, terminal failure, and manual retry, so it expects the API and worker roles to be running. |
+| External target | `endpointUrl` defaults to `https://example.com/webhook`, which resolves publicly and returns a terminal 404. A custom URL must pass SSRF validation and fail terminally for the retry expectation to hold. |
+| Wait strategy | Postman/Newman pre-request `setTimeout` waits `deliveryWaitMs` (default 5 seconds) before asserting the worker result; this kept the collection dependency-free while proving the worker path. |
+| Negative-code coverage | Covers `400`, `401`, `403`, `404`, `413`, and `415`; `409` retry conflict remains covered by API tests because its timing depends on delivery state. |
+| Cleanup scope | Runs leave event and delivery history rows (no v1 delete route) but remove the created endpoints (soft delete) and API keys (hard delete). |
+| Newman usage | Newman is invoked with `npx` for verification only; no package.json script or dependency was added. |
+| Next task | M4.6 — API tests. |
