@@ -100,7 +100,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | ✅ M4.3 | Endpoint management | Add list, detail, `PATCH`, `POST :id/rotate-secret`, and soft `DELETE`; enforce ownership, re-run SSRF validation on updates, and return the secret once after rotation. | Full endpoint CRUD and secret rotation work. |
 | ✅ M4.4 | API key management | `POST`, `GET`, and `DELETE /api/v1/api-keys`, bootstrap-only, with an explicit target `user_id` on create and no secrets in responses. | Admin flow works; user keys get `403`. |
 | ✅ M4.5 | Postman collection | Cover every documented route, both auth modes, environment variables, and negative cases. | Collection runs end-to-end. |
-| M4.6 | API tests | Cover auth (`401`/`403`), ownership (`404`), validation, and pagination. | Tests pass. |
+| ✅ M4.6 | API tests | Sweep-test all 16 documented routes for auth boundaries (`401`/`403`), ownership (`404`), strict body/path/query validation, and D17 pagination with defaults, bounds, filter, and ordering. | Tests pass. |
 
 **Demo:** run the complete Postman collection against a local stack.
 

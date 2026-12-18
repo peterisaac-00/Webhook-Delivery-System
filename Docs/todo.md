@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M4 — Read and Management APIs; next: M4.6 — API tests
+## Current milestone: M4 — Read and Management APIs (complete); next: M5.1 — Structured logging
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -29,6 +29,7 @@
 | M4 | M4.3 — Endpoint management | ✅ Done | 2026-12-13 |
 | M4 | M4.4 — API key management | ✅ Done | 2026-12-18 |
 | M4 | M4.5 — Postman collection | ✅ Done | 2026-12-18 |
+| M4 | M4.6 — API tests | ✅ Done | 2026-12-18 |
 
 ---
 
@@ -2050,3 +2051,74 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Cleanup scope | Runs leave event and delivery history rows (no v1 delete route) but remove the created endpoints (soft delete) and API keys (hard delete). |
 | Newman usage | Newman is invoked with `npx` for verification only; no package.json script or dependency was added. |
 | Next task | M4.6 — API tests. |
+
+---
+
+## M4.6 — API tests
+
+*Goal:* Prove the cross-cutting API contract that must hold on every documented route: auth (`401`/`403`), ownership (`404`), validation (`400`), and D17 pagination.
+
+*Done when:* Tests pass.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Authentication boundary matrix | All 13 user routes and 3 admin routes exercised without credentials, with unknown/invalid keys, with the wrong credential type in both headers (`401` vs `403`), and with the valid credential to prove pass-through | `BackEnd/tests/http/api-contract.test.ts` |
+| 2 | Ownership matrix | Every single-resource user route returns the documented `404 not_found` for another user's resource, and foreign vs unknown IDs return identical response bodies | `BackEnd/tests/http/api-contract.test.ts` |
+| 3 | Ownership list scoping | Endpoint, event, and delivery lists return empty D34 envelopes for a viewer and hide cross-owner deliveries (event owned, endpoint foreign) | `BackEnd/tests/http/api-contract.test.ts` |
+| 4 | Path ID validation matrix | Malformed path IDs on all 8 user single-resource routes and the admin delete route return `400 validation_error` with an `id` issue | `BackEnd/tests/http/api-contract.test.ts` |
+| 5 | Strict body validation matrix | Unknown/server-managed fields rejected on endpoint create/PATCH, event create, and API-key create; non-object JSON bodies rejected on all three creates; unknown delivery `status` filter rejected | `BackEnd/tests/http/api-contract.test.ts` |
+| 6 | Pagination validation matrix | Invalid `limit`/`offset` values (`0`, `101`, `1.5`, `abc`, `-1`) return `400 validation_error` with the right issue path on every list route; boundary windows `limit=1` and `limit=100` accepted | `BackEnd/tests/http/api-contract.test.ts` |
+| 7 | Pagination behavior | Events, endpoints, deliveries, attempts, and admin API keys page with `limit`/`offset`, newest-first ordering, unpaginated `total`, default envelope, soft-delete/cross-owner exclusion, and status filter totals | `BackEnd/tests/http/api-contract.test.ts` |
+| 8 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### API-test contract
+
+| Item | Behavior |
+|------|----------|
+| Suite size | 24 tests in one cross-cutting file; complements existing per-resource tests rather than duplicating their detailed assertions |
+| Auth boundary | Missing or invalid credentials → `401 unauthorized`; valid credential type on the wrong route (bootstrap on user routes, user key on admin routes via either header) → `403 forbidden` |
+| Ownership | Foreign and unknown IDs both return `404 not_found` with identical bodies; list endpoints exclude foreign rows |
+| Error envelope | Every asserted error uses the D18 shape with the canonical code and no stack trace |
+| Validation | Strict Zod bodies, UUID path params, D17 query bounds, and the delivery `status` enum |
+| Pagination | `limit` default 20 / max 100, `offset` default 0, `created_at DESC, id DESC`, `total` reflects the filter before paging |
+| No app change | No production code, schema, migration, or dependency changed; the suite runs against the existing API handlers |
+| Demo | Complete Postman collection executed with Newman 6.2.3 against the local API + worker stack with a freshly provisioned user |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Auth `401`/`403` covered | Ran the route matrices across all 13 user routes and 3 admin routes | ✅ All assertions passed |
+| Ownership `404` covered | Foreign vs unknown IDs across 8 single-resource routes plus list scoping and mixed-owner delivery | ✅ Identical `404` bodies; foreign rows hidden |
+| Validation covered | Strict-body, malformed-ID, invalid-pagination, and invalid-status matrices | ✅ `400 validation_error` with expected issue paths |
+| Pagination covered | Boundary windows, invalid windows, default envelopes, ordering, totals, filter, and attempts pages | ✅ All assertions passed |
+| New suite | `npx vitest run tests/http/api-contract.test.ts` | ✅ 1 file, 24 tests passed |
+| Full test suite | `npm test` (`vitest run`) | ✅ 36 files, 504 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Demo stack | Docker Compose PostgreSQL 16 + Redis 7; `npm run migrate`; `npm run build`; `npm start` (`PROCESS_ROLE=all`: API + worker) | ✅ Listening on port 3000; worker concurrency 5 |
+| Demo user | `npm run provision -- --email postman@example.com --name "Postman"` | ✅ Provisioned (`user_id` captured) |
+| Demo run | `npx --yes newman@6.2.3 run Postman/webhook-delivery-system.postman_collection.json -e <filled-env>` | ✅ 81 requests, 135 assertions, 0 failures; 15.6s |
+
+### Commands
+
+| Step | Command |
+|------|---------|
+| New M4.6 suite | `cd BackEnd; npx vitest run tests/http/api-contract.test.ts` |
+| Full test suite | `cd BackEnd; npm test` |
+| Build | `cd BackEnd; npm run build` |
+| Start dependencies | `docker compose -f Infra/docker-compose.yml up -d --wait` |
+| Provision demo user | `cd BackEnd; npm run provision -- --email postman@example.com --name "Postman"` |
+| Start API and worker | `cd BackEnd; npm start` (default `PROCESS_ROLE=all`) |
+| Run demo | `npx --yes newman@6.2.3 run Postman/webhook-delivery-system.postman_collection.json -e <filled-environment.json>` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Zod unknown-key shape | `.strict()` rejections surface as an `unrecognized_keys` issue with an empty issue path and the field name in the message; the suite asserts that shape rather than a field path |
+| No-content-type ingestion | `POST /api/v1/events` without `Content-Type: application/json` returns `415 unsupported_media_type` before body validation, so credential pass-through is asserted with `415` |
+| Duplicate wait timings | Delivery waiting and retry `409` conflict timing remain covered by the dedicated delivery/worker tests; this suite stays deterministic and fast |
+| Filled environment | The demo environment file was created outside the repository under the temp directory; no bootstrap key, user API key, or plaintext secret was committed |
+| Next task | M5.1 — Structured logging. |
