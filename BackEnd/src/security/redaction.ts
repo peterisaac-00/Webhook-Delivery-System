@@ -1,7 +1,8 @@
 /**
  * D19 log redaction for credential-shaped values. The structured logger in
- * M5.1 will apply the same rules to fields; this helper protects free-form
- * error messages that are written through `console` until then.
+ * `logging/logger.ts` applies these same rules to message strings and every
+ * plain log field, while its serializers/field redaction also remove whole
+ * headers, secrets, and payload-like values.
  *
  * The generated formats are fixed by D3/D4, so the patterns are exact:
  *   - signing secrets: `whsec_` + 43 base64url characters

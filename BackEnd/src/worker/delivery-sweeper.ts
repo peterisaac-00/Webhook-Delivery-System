@@ -1,9 +1,13 @@
+import { randomUUID } from "node:crypto";
+
+import type { Logger } from "pino";
+
 import type { PrismaClient } from "../generated/prisma/client.js";
+import { defaultLogger } from "../logging/logger.js";
 import {
   DELIVERY_JOB_NAME,
   type DeliveryJobData,
 } from "../queue/delivery-queue.js";
-import { redactSecrets } from "../security/redaction.js";
 import { MAX_DELIVERY_ATTEMPTS } from "./retry-policy.js";
 
 /** D15: the sweeper wakes every 60 seconds. */
@@ -43,6 +47,10 @@ export interface DeliverySweepOptions {
   queue: SweeperQueue;
   /** Override for tests; production uses the D15 value. */
   staleAfterMs?: number;
+  /** D19 structured logger; runtime injects the process logger. */
+  logger?: Logger;
+  /** Generated per pass so every log line of one sweep shares an ID. */
+  sweepId?: string;
 }
 
 export interface DeliverySweepResult {
@@ -96,6 +104,9 @@ function enqueueOptions(
 export async function runDeliverySweep(
   options: DeliverySweepOptions,
 ): Promise<DeliverySweepResult> {
+  const logger = options.logger ?? defaultLogger;
+  const sweepId = options.sweepId ?? randomUUID();
+  const sweepLog = logger.child({ sweep_id: sweepId });
   const staleAfterMs =
     options.staleAfterMs ?? DELIVERY_SWEEP_STALE_AFTER_MS;
   const staleDeliveries = await findStaleDeliveries(
@@ -119,17 +130,43 @@ export async function runDeliverySweep(
       // the add below collapses under the deterministic id.
       try {
         await job.remove();
-      } catch {
+      } catch (error) {
         // Fall through: adding with the same jobId is still idempotent.
+        sweepLog.debug(
+          { delivery_id: delivery.id, err: error },
+          "Stale job record removal failed; re-add remains idempotent",
+        );
       }
     }
+
+    const jobOptions = enqueueOptions(delivery.id, delivery.next_attempt_at);
 
     await options.queue.add(
       DELIVERY_JOB_NAME,
       { deliveryId: delivery.id },
-      enqueueOptions(delivery.id, delivery.next_attempt_at),
+      jobOptions,
     );
     enqueued += 1;
+    sweepLog.info(
+      {
+        delivery_id: delivery.id,
+        job_id: delivery.id,
+        delay_ms: jobOptions.delay ?? 0,
+      },
+      "Stale delivery re-enqueued",
+    );
+  }
+
+  if (enqueued > 0) {
+    sweepLog.info(
+      { scanned: staleDeliveries.length, enqueued },
+      "Delivery sweep completed",
+    );
+  } else if (staleDeliveries.length > 0) {
+    sweepLog.debug(
+      { scanned: staleDeliveries.length, enqueued },
+      "Delivery sweep found no missing jobs",
+    );
   }
 
   return { scanned: staleDeliveries.length, enqueued };
@@ -155,7 +192,9 @@ export function startDeliverySweeper(
   options: StartDeliverySweeperOptions,
 ): RunningDeliverySweeper {
   const intervalMs = options.intervalMs ?? DELIVERY_SWEEP_INTERVAL_MS;
+  const logger = options.logger ?? defaultLogger;
   let inFlight: Promise<DeliverySweepResult> | undefined;
+  let lastSweepId: string | undefined;
   let closed = false;
 
   const runOnce = (): Promise<DeliverySweepResult> => {
@@ -163,11 +202,15 @@ export function startDeliverySweeper(
       return inFlight;
     }
 
-    const pass = runDeliverySweep(options).finally(() => {
-      if (inFlight === pass) {
-        inFlight = undefined;
-      }
-    });
+    const sweepId = randomUUID();
+    lastSweepId = sweepId;
+    const pass = runDeliverySweep({ ...options, logger, sweepId }).finally(
+      () => {
+        if (inFlight === pass) {
+          inFlight = undefined;
+        }
+      },
+    );
     inFlight = pass;
     return pass;
   };
@@ -178,13 +221,9 @@ export function startDeliverySweeper(
     }
 
     runOnce().catch((error: unknown) => {
-      // Structured logging with sweep IDs arrives in M5.1.
-      console.error(
-        redactSecrets(
-          `Delivery sweeper failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        ),
+      logger.error(
+        { sweep_id: lastSweepId, err: error },
+        "Delivery sweep failed",
       );
     });
   }, intervalMs);

@@ -1,5 +1,8 @@
 import express, { type Express, type Router } from "express";
+import type { Logger } from "pino";
 
+import { createHttpLogger } from "../logging/http.js";
+import { defaultLogger } from "../logging/logger.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
 import { createApiRouter, type ApiRouterOptions } from "./router.js";
 
@@ -24,6 +27,8 @@ export interface CreateAppOptions {
   routes?: Router;
   /** Dependencies for the authenticated `/api/v1` route groups. */
   api?: ApiRouterOptions;
+  /** Structured logger; tests inject a capturing destination (D19). */
+  logger?: Logger;
 }
 
 /**
@@ -34,6 +39,9 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
 
   app.disable("x-powered-by");
+  // D19: request logging runs before body parsing so rejected/oversized
+  // payloads are logged without ever logging the body itself.
+  app.use(createHttpLogger(options.logger ?? defaultLogger));
   app.use(
     express.json({
       limit: MAX_REQUEST_BODY_BYTES,

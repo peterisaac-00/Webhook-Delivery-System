@@ -1,10 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
+import type { Logger } from "pino";
+
 import {
   verifyWebhookSignature,
   type WebhookVerificationResult,
 } from "../deliveries/verify-signature.js";
+import {
+  createStderrLogger,
+} from "../logging/logger.js";
 import { redactSecrets } from "../security/redaction.js";
 import {
   parseVerifyWebhookArgs,
@@ -14,8 +19,17 @@ import {
 } from "./verify-webhook-args.js";
 import { runWebhookSelfTest } from "./verify-webhook-self-test.js";
 
-function printError(message: string): void {
-  console.error(`Error: ${redactSecrets(message)}`);
+// CLI errors are structured JSON on stderr; stdout remains the verifier's
+// human/JSON result contract (D19).
+const defaultErrorLogger = createStderrLogger();
+
+function printError(logger: Logger, message: string): void {
+  logger.error(`Error: ${redactSecrets(message)}`);
+}
+
+export interface RunVerifyWebhookOptions {
+  /** Test seam for asserting structured CLI error output. */
+  errorLogger?: Logger;
 }
 
 async function resolveSecret(args: VerifyWebhookArgs): Promise<string> {
@@ -152,15 +166,19 @@ function printSelfTest(json: boolean): boolean {
   return report.passed;
 }
 
-export async function runVerifyWebhook(argv: string[]): Promise<number> {
+export async function runVerifyWebhook(
+  argv: string[],
+  options: RunVerifyWebhookOptions = {},
+): Promise<number> {
+  const errorLogger = options.errorLogger ?? defaultErrorLogger;
   let args: VerifyWebhookArgs;
 
   try {
     args = parseVerifyWebhookArgs(argv);
   } catch (error) {
     if (error instanceof VerifyWebhookArgsError) {
-      printError(error.message);
-      console.error(`\n${VERIFY_WEBHOOK_USAGE}`);
+      printError(errorLogger, error.message);
+      process.stderr.write(`\n${VERIFY_WEBHOOK_USAGE}\n`);
       return 2;
     }
     throw error;
@@ -197,7 +215,7 @@ export async function runVerifyWebhook(argv: string[]): Promise<number> {
     return result.valid ? 0 : 1;
   } catch (error) {
     if (error instanceof VerifyWebhookArgsError) {
-      printError(error.message);
+      printError(errorLogger, error.message);
       return 2;
     }
     throw error;
@@ -215,7 +233,7 @@ if (entrypoint !== undefined && import.meta.url === pathToFileURL(entrypoint).hr
       const message = redactSecrets(
         error instanceof Error ? error.message : "Unknown error",
       );
-      console.error(`Verifier failed: ${message}`);
+      defaultErrorLogger.error(`Verifier failed: ${message}`);
       process.exitCode = 2;
     });
 }

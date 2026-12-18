@@ -2,8 +2,8 @@ import { loadEnvFile } from "node:process";
 import { pathToFileURL } from "node:url";
 
 import { ConfigError, loadConfig } from "./config/env.js";
+import { createLogger } from "./logging/logger.js";
 import { startRuntime } from "./runtime.js";
-import { redactSecrets } from "./security/redaction.js";
 
 function loadLocalEnvironment(): void {
   try {
@@ -15,6 +15,7 @@ function loadLocalEnvironment(): void {
 
 export async function run(): Promise<void> {
   loadLocalEnvironment();
+  const logger = createLogger();
 
   let config: ReturnType<typeof loadConfig>;
 
@@ -22,7 +23,7 @@ export async function run(): Promise<void> {
     config = loadConfig();
   } catch (error) {
     if (error instanceof ConfigError) {
-      console.error(redactSecrets(error.message));
+      logger.error({ err: error }, "Invalid environment configuration");
       process.exitCode = 1;
       return;
     }
@@ -30,24 +31,33 @@ export async function run(): Promise<void> {
   }
 
   try {
-    const running = await startRuntime(config);
+    const running = await startRuntime(config, { logger });
 
     if (running.server !== undefined) {
-      console.log(
-        `Webhook delivery API listening on port ${running.server.port} (PostgreSQL and Redis connected)`,
+      logger.info(
+        {
+          port: running.server.port,
+          process_role: running.role,
+          component: "api",
+        },
+        "Webhook delivery API listening",
       );
     }
 
     if (running.worker !== undefined) {
-      console.log(
-        `Webhook delivery worker started (concurrency ${config.workerConcurrency}, PostgreSQL and Redis connected)`,
+      logger.info(
+        {
+          worker_concurrency: config.workerConcurrency,
+          process_role: running.role,
+          component: "worker",
+        },
+        "Webhook delivery worker started",
       );
     }
   } catch (error) {
-    const message = redactSecrets(
-      error instanceof Error ? error.message : "Unknown error",
-    );
-    console.error(`Startup failed: ${message}`);
+    // D19: the error serializer redacts credential-shaped strings and keeps
+    // internal details in structured logs rather than stdout text.
+    logger.error({ err: error, component: "startup" }, "Startup failed");
     process.exitCode = 1;
   }
 }
@@ -56,10 +66,8 @@ const entrypoint = process.argv[1];
 
 if (entrypoint !== undefined && import.meta.url === pathToFileURL(entrypoint).href) {
   run().catch((error: unknown) => {
-    const message = redactSecrets(
-      error instanceof Error ? error.message : "Unknown error",
-    );
-    console.error(`Startup failed: ${message}`);
+    const logger = createLogger();
+    logger.error({ err: error, component: "startup" }, "Startup failed");
     process.exitCode = 1;
   });
 }

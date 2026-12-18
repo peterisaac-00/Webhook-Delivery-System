@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { Router } from "express";
+import type { Logger } from "pino";
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,6 +27,7 @@ import {
 import { REDACTED_VALUE } from "../../src/security/redaction";
 import { startDeliverySweeper } from "../../src/worker/delivery-sweeper";
 import { testDatabaseUrl, testRedisUrl } from "../setup/env";
+import { createLogCapture } from "../support/log-capture";
 import { PUBLIC_LOOKUP } from "../support/ssrf";
 
 const prisma = createPrismaClient();
@@ -59,8 +61,9 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-function apiApp(): ReturnType<typeof createApp> {
+function apiApp(logger?: Logger): ReturnType<typeof createApp> {
   return createApp({
+    ...(logger === undefined ? {} : { logger }),
     api: {
       prisma,
       bootstrapApiKey,
@@ -79,8 +82,9 @@ async function provision(email = "audit@example.com"): Promise<ProvisionedUser> 
 function createEndpoint(
   provisioned: ProvisionedUser,
   body: Record<string, unknown> = {},
+  logger?: Logger,
 ) {
-  return request(apiApp())
+  return request(apiApp(logger))
     .post("/api/v1/endpoints")
     .set("Authorization", `Bearer ${provisioned.plaintextApiKey}`)
     .set("Content-Type", "application/json")
@@ -402,35 +406,23 @@ describe("secret handling audit", () => {
   });
 
   it("does not log the signing secret during endpoint creation", async () => {
-    const calls: unknown[][] = [];
-    const methods = ["log", "info", "warn", "error", "debug"] as const;
-    const spies = methods.map((method) =>
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
-        calls.push(args);
-      }),
+    const capture = createLogCapture();
+    const provisioned = await provision();
+    const created = await createEndpoint(provisioned, {}, capture.logger);
+
+    expect(created.status).toBe(201);
+
+    const records = capture.records();
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.some((record) => record.msg === "request completed")).toBe(
+      true,
     );
-
-    try {
-      const provisioned = await provision();
-      const created = await createEndpoint(provisioned);
-
-      expect(created.status).toBe(201);
-      expect(calls.flat().join(" ")).not.toContain(
-        created.body.signing_secret as string,
-      );
-    } finally {
-      for (const spy of spies) {
-        spy.mockRestore();
-      }
-    }
+    expect(capture.text()).not.toContain(created.body.signing_secret as string);
   });
 
   it("redacts secrets from runtime failure logs", async () => {
     const secret = generateSigningSecret();
-    const errors: string[] = [];
-    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    });
+    const capture = createLogCapture();
 
     const failingPrisma = {
       $queryRaw: async () => {
@@ -442,18 +434,31 @@ describe("secret handling audit", () => {
       prisma: failingPrisma as unknown as PrismaClient,
       queue: {} as never,
       intervalMs: 5,
+      logger: capture.logger,
     });
 
     try {
       await vi.waitFor(() => {
-        expect(errors.length).toBeGreaterThan(0);
+        expect(
+          capture
+            .records()
+            .some((record) => record.msg === "Delivery sweep failed"),
+        ).toBe(true);
       });
     } finally {
       await sweeper.close();
-      spy.mockRestore();
     }
 
-    const output = errors.join("\n");
+    const failure = capture
+      .records()
+      .find((record) => record.msg === "Delivery sweep failed");
+
+    expect(failure?.["sweep_id"]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    expect(failure?.level).toBe(50);
+
+    const output = capture.text();
     expect(output).toContain(REDACTED_VALUE);
     expect(output).not.toContain(secret);
   });

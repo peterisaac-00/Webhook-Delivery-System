@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 
 import { BootstrapKeyError, readBootstrapApiKey } from "../auth/bootstrap-key.js";
 import { createPrismaClient } from "../db/client.js";
+import { createStderrLogger } from "../logging/logger.js";
 import {
   provisionUserWithApiKey,
   UserAlreadyExistsError,
@@ -14,8 +15,13 @@ import {
   ProvisionArgsError,
 } from "./provision-args.js";
 
+// CLI errors are structured JSON on stderr; the human-readable stdout below is
+// the command's output (including the one-time plaintext key) and is never
+// written through the logger (D19).
+const errorLogger = createStderrLogger();
+
 function printError(message: string): void {
-  console.error(`Error: ${redactSecrets(message)}`);
+  errorLogger.error(`Error: ${redactSecrets(message)}`);
 }
 
 async function main(): Promise<void> {
@@ -32,7 +38,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (error instanceof ProvisionArgsError) {
       printError(error.message);
-      console.error(`\n${PROVISION_USAGE}`);
+      process.stderr.write(`\n${PROVISION_USAGE}\n`);
       process.exitCode = 1;
       return;
     }
@@ -82,7 +88,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (error instanceof UserAlreadyExistsError) {
       printError(error.message);
-      console.error("Provisioning only creates new users; use a different email.");
+      printError("Provisioning only creates new users; use a different email.");
     } else {
       const message = error instanceof Error ? error.message : "Unknown error";
       printError(`provisioning failed: ${message}`);

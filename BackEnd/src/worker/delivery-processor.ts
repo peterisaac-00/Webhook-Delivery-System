@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 
 import { DelayedError, type Job } from "bullmq";
+import type { Logger } from "pino";
 
 import { decryptSigningSecret } from "../endpoints/signing-secret.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
+import { defaultLogger } from "../logging/logger.js";
 import type { DeliveryJobData } from "../queue/delivery-queue.js";
 import type { SsrfOptions } from "../security/ssrf.js";
 import {
@@ -31,6 +33,8 @@ export interface DeliveryProcessorOptions {
   retryRandom?: () => number;
   /** Test seam for deterministic resolution/classification. */
   ssrf?: SsrfOptions;
+  /** D19 structured logger; worker injects the process logger. */
+  logger?: Logger;
 }
 
 interface ClaimedDeliveryRow {
@@ -48,6 +52,14 @@ interface UnclaimedDeliveryRow {
 interface LockedDeliveryRow {
   attempt_count: number;
   claim_token: string | null;
+}
+
+interface RecordedDeliveryResult {
+  attemptId: string;
+  attemptNumber: number;
+  nextStatus: "success" | "retrying" | "failed";
+  nextAttemptAt: Date | null;
+  retryDelayMs: number | null;
 }
 
 function readDeliveryId(job: Job<DeliveryJobData>): string {
@@ -148,11 +160,17 @@ async function moveJobToDelayed(
  * result instead of overwriting the new owner's work.
  */
 export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
+  const logger = options.logger ?? defaultLogger;
+
   return async (
     job: Job<DeliveryJobData>,
     workerToken?: string,
   ): Promise<void> => {
     const deliveryId = readDeliveryId(job);
+    const jobLog = logger.child({
+      job_id: typeof job.id === "string" ? job.id : deliveryId,
+      delivery_id: deliveryId,
+    });
     const claimToken = randomUUID();
 
     if (!(await tryClaimDelivery(options.prisma, deliveryId, claimToken))) {
@@ -162,6 +180,7 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
         workerToken,
         deliveryId,
       );
+      jobLog.info("Delivery claim not acquired; job skipped or re-delayed");
       return;
     }
 
@@ -177,8 +196,12 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
 
     // The event/delivery cascade may have removed the row after the claim.
     if (delivery === null) {
+      jobLog.warn("Delivery disappeared after claim");
       return;
     }
+
+    const deliveryLog = jobLog.child({ event_id: delivery.event.id });
+    deliveryLog.info("Delivery claimed");
 
     // D4/D13: decryption happens only here, inside the worker, immediately
     // before signing. The plaintext never leaves this scope and is never logged.
@@ -218,70 +241,107 @@ export function createDeliveryProcessor(options: DeliveryProcessorOptions) {
     // D15: lock the row, verify this worker still owns the claim, then assign
     // the attempt number from the database as attempt_count + 1. The attempt and
     // the next status commit together, and the claim is cleared with them.
-    const retryAt = await options.prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<LockedDeliveryRow[]>`
-        SELECT "attempt_count", "claim_token"
-        FROM "deliveries"
-        WHERE "id" = ${deliveryId}::uuid
-        FOR UPDATE
-      `;
+    const recorded = await options.prisma.$transaction(
+      async (tx): Promise<RecordedDeliveryResult | null> => {
+        const rows = await tx.$queryRaw<LockedDeliveryRow[]>`
+          SELECT "attempt_count", "claim_token"
+          FROM "deliveries"
+          WHERE "id" = ${deliveryId}::uuid
+          FOR UPDATE
+        `;
 
-      const current = rows[0];
+        const current = rows[0];
 
-      if (
-        current === undefined ||
-        current.claim_token !== claimToken ||
-        current.attempt_count >= MAX_DELIVERY_ATTEMPTS
-      ) {
-        return null;
-      }
+        if (
+          current === undefined ||
+          current.claim_token !== claimToken ||
+          current.attempt_count >= MAX_DELIVERY_ATTEMPTS
+        ) {
+          return null;
+        }
 
-      const attemptNumber = current.attempt_count + 1;
-      const willRetry =
-        classification === "retryable" &&
-        attemptNumber < MAX_DELIVERY_ATTEMPTS;
-      const retryDelayMs = willRetry
-        ? computeRetryDelayMs(attemptNumber, options.retryRandom)
-        : null;
-      const nextAttemptAt =
-        retryDelayMs === null ? null : new Date(Date.now() + retryDelayMs);
-      const nextStatus =
-        classification === "success"
-          ? "success"
-          : willRetry
-            ? "retrying"
-            : "failed";
+        const attemptNumber = current.attempt_count + 1;
+        const willRetry =
+          classification === "retryable" &&
+          attemptNumber < MAX_DELIVERY_ATTEMPTS;
+        const retryDelayMs = willRetry
+          ? computeRetryDelayMs(attemptNumber, options.retryRandom)
+          : null;
+        const nextAttemptAt =
+          retryDelayMs === null ? null : new Date(Date.now() + retryDelayMs);
+        const nextStatus =
+          classification === "success"
+            ? "success"
+            : willRetry
+              ? "retrying"
+              : "failed";
 
-      await tx.deliveryAttempt.create({
-        data: {
-          deliveryId,
+        const attempt = await tx.deliveryAttempt.create({
+          data: {
+            deliveryId,
+            attemptNumber,
+            statusCode,
+            responseBody,
+            error,
+            errorCode,
+            classification,
+          },
+          select: { id: true },
+        });
+
+        await tx.delivery.update({
+          where: { id: deliveryId },
+          data: {
+            status: nextStatus,
+            attemptCount: attemptNumber,
+            nextAttemptAt,
+            claimToken: null,
+            claimExpiresAt: null,
+          },
+        });
+
+        return {
+          attemptId: attempt.id,
           attemptNumber,
-          statusCode,
-          responseBody,
-          error,
-          errorCode,
-          classification,
-        },
-      });
-
-      await tx.delivery.update({
-        where: { id: deliveryId },
-        data: {
-          status: nextStatus,
-          attemptCount: attemptNumber,
+          nextStatus,
           nextAttemptAt,
-          claimToken: null,
-          claimExpiresAt: null,
-        },
-      });
+          retryDelayMs,
+        };
+      },
+    );
 
-      return nextAttemptAt;
-    });
+    if (recorded === null) {
+      deliveryLog.warn("Delivery result discarded; claim lost or terminal");
+      return;
+    }
 
-    if (retryAt !== null) {
+    const resultFields = {
+      attempt_id: recorded.attemptId,
+      attempt_number: recorded.attemptNumber,
+      delivery_status: recorded.nextStatus,
+      classification,
+      status_code: statusCode,
+      error_code: errorCode,
+      retry_delay_ms: recorded.retryDelayMs,
+      next_attempt_at: recorded.nextAttemptAt?.toISOString() ?? null,
+    };
+
+    if (recorded.nextStatus === "success") {
+      deliveryLog.info(resultFields, "Delivery succeeded");
+    } else if (recorded.nextStatus === "retrying") {
+      deliveryLog.info(resultFields, "Delivery retry scheduled");
+    } else {
+      deliveryLog.warn(resultFields, "Delivery failed");
+    }
+
+    if (recorded.nextAttemptAt !== null) {
       // D15: the result is committed before the job moves; a crash between the
       // two is recovered by the M2.4 sweeper from `next_attempt_at`.
-      await moveJobToDelayed(job, workerToken, retryAt.getTime());
+      await moveJobToDelayed(
+        job,
+        workerToken,
+        recorded.nextAttemptAt.getTime(),
+      );
     }
   };
 }

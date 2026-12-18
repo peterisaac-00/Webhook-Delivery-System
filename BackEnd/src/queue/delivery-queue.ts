@@ -1,4 +1,7 @@
 import { Queue } from "bullmq";
+import type { Logger } from "pino";
+
+import { defaultLogger } from "../logging/logger.js";
 
 /**
  * D15: one BullMQ job represents one delivery. The deterministic `jobId` keeps
@@ -23,7 +26,7 @@ export interface DeliveryEnqueuer {
 export class DeliveryQueue implements DeliveryEnqueuer {
   readonly queue: Queue<DeliveryJobData>;
 
-  constructor(redisUrl: string) {
+  constructor(redisUrl: string, logger: Logger = defaultLogger) {
     this.queue = new Queue<DeliveryJobData>(DELIVERY_QUEUE_NAME, {
       connection: { url: redisUrl, maxRetriesPerRequest: 1 },
       defaultJobOptions: {
@@ -32,9 +35,11 @@ export class DeliveryQueue implements DeliveryEnqueuer {
       },
     });
 
-    // Queue commands reject on failure. Without a listener ioredis would emit
-    // an unhandled EventEmitter error; structured logging arrives in M5.1.
-    this.queue.on("error", () => undefined);
+    // Queue commands reject on failure; this listener keeps ioredis from
+    // emitting an unhandled EventEmitter error and records it as JSON (D19).
+    this.queue.on("error", (error) => {
+      logger.error({ err: error, component: "delivery_queue" }, "Queue error");
+    });
   }
 
   async enqueueDelivery(deliveryId: string): Promise<void> {
@@ -60,6 +65,9 @@ export class DeliveryQueue implements DeliveryEnqueuer {
   }
 }
 
-export function createDeliveryQueue(redisUrl: string): DeliveryQueue {
-  return new DeliveryQueue(redisUrl);
+export function createDeliveryQueue(
+  redisUrl: string,
+  logger: Logger = defaultLogger,
+): DeliveryQueue {
+  return new DeliveryQueue(redisUrl, logger);
 }

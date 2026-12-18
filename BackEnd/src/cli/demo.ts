@@ -7,9 +7,14 @@ import { parseArgs } from "node:util";
 
 import { loadConfig } from "../config/env.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
+import { createStderrLogger } from "../logging/logger.js";
 import { provisionUserWithApiKey } from "../provisioning/provision-user.js";
 import { startRuntime, type RunningRuntime } from "../runtime.js";
 import { redactSecrets } from "../security/redaction.js";
+
+// CLI errors are structured JSON on stderr; stdout remains the human-readable
+// demo summary. All runtime logs from startRuntime use the Pino process logger.
+const errorLogger = createStderrLogger();
 
 const DEMO_EVENT_TYPE = "demo.created";
 const DEMO_PAYLOAD = '{ "demo": true, "message": "Hello from the webhook delivery system" }';
@@ -227,8 +232,8 @@ async function main(): Promise<void> {
     args = parseDemoArgs(process.argv.slice(2));
   } catch (error) {
     if (error instanceof DemoArgsError) {
-      console.error(`Error: ${redactSecrets(error.message)}\n`);
-      console.error(DEMO_USAGE);
+      errorLogger.error(redactSecrets(error.message));
+      process.stderr.write(`${DEMO_USAGE}\n`);
       process.exitCode = 1;
       return;
     }
@@ -402,7 +407,7 @@ if (entrypoint !== undefined && import.meta.url === pathToFileURL(entrypoint).hr
     const message = redactSecrets(
       error instanceof Error ? error.message : "Unknown error",
     );
-    console.error(`Demo failed: ${message}`);
+    errorLogger.error(`Demo failed: ${message}`);
     process.exitCode = 1;
   });
 }

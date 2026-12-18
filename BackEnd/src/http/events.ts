@@ -8,6 +8,10 @@ import {
   toEventResponse,
 } from "../events/read-event.js";
 import type { Prisma, PrismaClient } from "../generated/prisma/client.js";
+import {
+  requestLogger,
+  setRequestLogContext,
+} from "../logging/http.js";
 import type { DeliveryEnqueuer } from "../queue/delivery-queue.js";
 import { AppError } from "./errors.js";
 
@@ -177,14 +181,42 @@ export function createEventHandler(options: EventRoutesOptions): RequestHandler 
         },
       });
 
+      const log = requestLogger(request);
+      setRequestLogContext(request, {
+        event_id: event.id,
+        delivery_count: event.deliveries.length,
+      });
+      log.info(
+        { event_id: event.id, delivery_count: event.deliveries.length },
+        "Event ingested",
+      );
+
       // D15: enqueue failures do not fail ingestion. The committed delivery row
       // is recovered by the sweeper (M2) or manual retry.
       await Promise.all(
         event.deliveries.map(async (delivery) => {
           try {
             await options.deliveryQueue.enqueueDelivery(delivery.id);
-          } catch {
+            log.info(
+              {
+                event_id: event.id,
+                delivery_id: delivery.id,
+                job_id: delivery.id,
+              },
+              "Delivery enqueued",
+            );
+          } catch (error) {
             // Intentionally ignored; the database remains the source of truth.
+            // The failure is logged so the sweeper recovery is traceable.
+            log.warn(
+              {
+                event_id: event.id,
+                delivery_id: delivery.id,
+                job_id: delivery.id,
+                err: error,
+              },
+              "Delivery enqueue failed; sweeper will recover",
+            );
           }
         }),
       );

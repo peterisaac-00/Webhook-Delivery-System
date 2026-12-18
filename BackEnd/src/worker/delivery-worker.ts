@@ -1,11 +1,12 @@
 import { Worker } from "bullmq";
+import type { Logger } from "pino";
 
 import type { PrismaClient } from "../generated/prisma/client.js";
+import { defaultLogger } from "../logging/logger.js";
 import {
   DELIVERY_QUEUE_NAME,
   type DeliveryJobData,
 } from "../queue/delivery-queue.js";
-import { redactSecrets } from "../security/redaction.js";
 import type { SsrfOptions } from "../security/ssrf.js";
 import { createDeliveryProcessor } from "./delivery-processor.js";
 
@@ -22,6 +23,8 @@ export interface StartDeliveryWorkerOptions {
   retryRandom?: () => number;
   /** Test seam for deterministic resolution/classification. */
   ssrf?: SsrfOptions;
+  /** D19 structured logger; runtime injects the process logger. */
+  logger?: Logger;
 }
 
 export interface RunningDeliveryWorker {
@@ -36,6 +39,7 @@ export interface RunningDeliveryWorker {
 export async function startDeliveryWorker(
   options: StartDeliveryWorkerOptions,
 ): Promise<RunningDeliveryWorker> {
+  const logger = options.logger ?? defaultLogger;
   const processor = createDeliveryProcessor({
     prisma: options.prisma,
     secretEncryptionKey: options.secretEncryptionKey,
@@ -46,6 +50,7 @@ export async function startDeliveryWorker(
       ? {}
       : { retryRandom: options.retryRandom }),
     ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
+    logger,
   });
 
   const worker = new Worker<DeliveryJobData>(DELIVERY_QUEUE_NAME, processor, {
@@ -53,17 +58,21 @@ export async function startDeliveryWorker(
     concurrency: options.concurrency,
   });
 
-  // Without listeners these EventEmitter errors would be unhandled. Structured
-  // Pino logging with job/event/delivery IDs arrives in M5.1.
+  // Without listeners these EventEmitter errors would be unhandled. D19 logs
+  // them as structured JSON with job/delivery identifiers and redaction.
   worker.on("error", (error) => {
-    console.error(redactSecrets(`Delivery worker error: ${error.message}`));
+    logger.error({ err: error, component: "delivery_worker" }, "Worker error");
   });
 
   worker.on("failed", (job, error) => {
-    console.error(
-      redactSecrets(
-        `Delivery job ${job?.id ?? "unknown"} failed: ${error.message}`,
-      ),
+    logger.error(
+      {
+        err: error,
+        job_id: job?.id,
+        delivery_id: job?.data?.deliveryId,
+        component: "delivery_worker",
+      },
+      "Delivery job failed",
     );
   });
 

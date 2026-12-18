@@ -8,6 +8,10 @@ import {
   toDeliveryResponse,
 } from "../deliveries/read-delivery.js";
 import type { PrismaClient } from "../generated/prisma/client.js";
+import {
+  requestLogger,
+  setRequestLogContext,
+} from "../logging/http.js";
 import type { DeliveryEnqueuer } from "../queue/delivery-queue.js";
 import { AppError } from "./errors.js";
 
@@ -226,12 +230,37 @@ export function createDeliveryRetryHandler(
         select: { id: true },
       });
 
+      const log = requestLogger(request);
+      setRequestLogContext(request, {
+        event_id: original.eventId,
+        delivery_id: retry.id,
+      });
+
       // D15: the new pending row is committed before enqueue. If Redis is down
       // the sweeper recovers it, so the retry still returns the new ID.
       try {
         await options.deliveryQueue.enqueueDelivery(retry.id);
-      } catch {
+        log.info(
+          {
+            event_id: original.eventId,
+            delivery_id: retry.id,
+            job_id: retry.id,
+            source_delivery_id: deliveryId,
+          },
+          "Manual retry delivery enqueued",
+        );
+      } catch (error) {
         // Intentionally ignored; the database remains the source of truth.
+        log.warn(
+          {
+            event_id: original.eventId,
+            delivery_id: retry.id,
+            job_id: retry.id,
+            source_delivery_id: deliveryId,
+            err: error,
+          },
+          "Manual retry enqueue failed; sweeper will recover",
+        );
       }
 
       response

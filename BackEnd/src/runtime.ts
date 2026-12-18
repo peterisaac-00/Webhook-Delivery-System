@@ -1,5 +1,8 @@
+import type { Logger } from "pino";
+
 import type { AppConfig, ProcessRole } from "./config/env.js";
 import { createPrismaClient } from "./db/client.js";
+import { defaultLogger } from "./logging/logger.js";
 import { createDeliveryQueue } from "./queue/delivery-queue.js";
 import { startServer, type RunningServer } from "./server.js";
 import type { SsrfOptions } from "./security/ssrf.js";
@@ -23,14 +26,17 @@ export interface RunningRuntime {
 export interface StartRuntimeOptions {
   /** Test seam for deterministic SSRF resolution/classification. */
   ssrf?: SsrfOptions;
+  /** D19 structured logger shared by API, worker, sweeper, queue, and Redis. */
+  logger?: Logger;
 }
 
 async function startWorkerOnly(
   config: AppConfig,
   ssrf?: SsrfOptions,
+  logger: Logger = defaultLogger,
 ): Promise<RunningRuntime> {
   const prisma = createPrismaClient(config.databaseUrl);
-  const deliveryQueue = createDeliveryQueue(config.redisUrl);
+  const deliveryQueue = createDeliveryQueue(config.redisUrl, logger);
 
   try {
     // Fail fast when PostgreSQL is unreachable, matching the API's startup
@@ -43,6 +49,7 @@ async function startWorkerOnly(
       redisUrl: config.redisUrl,
       secretEncryptionKey: config.secretEncryptionKey,
       concurrency: config.workerConcurrency,
+      logger,
       ...(ssrf === undefined ? {} : { ssrf }),
     });
     // D15: the worker role owns recovery, including recovery of jobs whose
@@ -50,6 +57,7 @@ async function startWorkerOnly(
     const sweeper = startDeliverySweeper({
       prisma,
       queue: deliveryQueue.queue,
+      logger,
     });
 
     return {
@@ -82,12 +90,15 @@ export async function startRuntime(
   config: AppConfig,
   options: StartRuntimeOptions = {},
 ): Promise<RunningRuntime> {
+  const logger = options.logger ?? defaultLogger;
+
   if (config.processRole === "worker") {
-    return startWorkerOnly(config, options.ssrf);
+    return startWorkerOnly(config, options.ssrf, logger);
   }
 
   const server = await startServer({
     config,
+    logger,
     ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
   });
 
@@ -105,11 +116,13 @@ export async function startRuntime(
       redisUrl: config.redisUrl,
       secretEncryptionKey: config.secretEncryptionKey,
       concurrency: config.workerConcurrency,
+      logger,
       ...(options.ssrf === undefined ? {} : { ssrf: options.ssrf }),
     });
     const sweeper = startDeliverySweeper({
       prisma: server.prisma,
       queue: server.deliveryQueue.queue,
+      logger,
     });
 
     return {

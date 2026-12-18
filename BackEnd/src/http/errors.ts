@@ -1,6 +1,8 @@
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
 
+import { requestLogger } from "../logging/http.js";
+
 /**
  * Canonical error response from D18:
  *   { "error": { "code": string, "message": string, "details"?: object } }
@@ -158,15 +160,26 @@ function describeError(error: unknown): ResponseDescription {
 
 export const errorHandler: ErrorRequestHandler = (
   error,
-  _request,
+  request,
   response,
   next,
 ) => {
   if (response.headersSent) {
+    requestLogger(request).error(
+      { err: error },
+      "Request failed after response headers were sent",
+    );
     next(error);
     return;
   }
 
   const { statusCode, body } = describeError(error);
+
+  // D18/D19: internal error details stay in structured logs, never in the
+  // response body. The error serializer redacts credential-shaped strings.
+  if (statusCode >= 500) {
+    requestLogger(request).error({ err: error }, "Unhandled request error");
+  }
+
   response.status(statusCode).json(body);
 };

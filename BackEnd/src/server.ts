@@ -2,11 +2,13 @@ import type { Server } from "node:http";
 
 import type { Express } from "express";
 import type { Redis } from "ioredis";
+import type { Logger } from "pino";
 
 import type { AppConfig } from "./config/env.js";
 import { createPrismaClient } from "./db/client.js";
 import type { PrismaClient } from "./generated/prisma/client.js";
 import { createApp } from "./http/app.js";
+import { defaultLogger } from "./logging/logger.js";
 import {
   createDeliveryQueue,
   type DeliveryQueue,
@@ -18,6 +20,8 @@ export interface StartServerOptions {
   config: AppConfig;
   /** Test seam for deterministic SSRF resolution/classification. */
   ssrf?: SsrfOptions;
+  /** D19 structured logger shared by HTTP, queue, and Redis errors. */
+  logger?: Logger;
 }
 
 export interface RunningServer {
@@ -96,9 +100,10 @@ function boundPort(server: Server): number {
 export async function startServer(
   options: StartServerOptions,
 ): Promise<RunningServer> {
+  const logger = options.logger ?? defaultLogger;
   const prisma = createPrismaClient(options.config.databaseUrl);
-  const redis = createRedisClient(options.config.redisUrl);
-  const deliveryQueue = createDeliveryQueue(options.config.redisUrl);
+  const redis = createRedisClient(options.config.redisUrl, logger);
+  const deliveryQueue = createDeliveryQueue(options.config.redisUrl, logger);
 
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -108,6 +113,7 @@ export async function startServer(
     await deliveryQueue.waitUntilReady();
 
     const app = createApp({
+      logger,
       api: {
         prisma,
         bootstrapApiKey: options.config.bootstrapApiKey,

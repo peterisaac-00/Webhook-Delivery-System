@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runVerifyWebhook } from "../../src/cli/verify-webhook";
+import { createLogCapture } from "../support/log-capture";
 
 const SECRET = "whsec_test-secret";
 const BODY = '{"hello":"world"}';
@@ -27,15 +28,25 @@ interface CliResult {
 async function run(argv: string[]): Promise<CliResult> {
   const stdout: string[] = [];
   const stderr: string[] = [];
+  const logCapture = createLogCapture();
 
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
     stdout.push(args.map(String).join(" "));
   });
-  vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
-    stderr.push(args.map(String).join(" "));
+  vi.spyOn(process.stderr, "write").mockImplementation(((
+    chunk: string | Uint8Array,
+  ) => {
+    stderr.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write);
+
+  const exitCode = await runVerifyWebhook(argv, {
+    errorLogger: logCapture.logger,
   });
 
-  const exitCode = await runVerifyWebhook(argv);
+  if (logCapture.text() !== "") {
+    stderr.push(logCapture.text());
+  }
 
   return {
     exitCode,

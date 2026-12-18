@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M4 — Read and Management APIs (complete); next: M5.1 — Structured logging
+## Current milestone: M5 — Hardening (M5.1 complete); next: M5.2 — Error contract
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -30,6 +30,7 @@
 | M4 | M4.4 — API key management | ✅ Done | 2026-12-18 |
 | M4 | M4.5 — Postman collection | ✅ Done | 2026-12-18 |
 | M4 | M4.6 — API tests | ✅ Done | 2026-12-18 |
+| M5 | M5.1 — Structured logging | ✅ Done | 2026-12-18 |
 
 ---
 
@@ -2122,3 +2123,88 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Duplicate wait timings | Delivery waiting and retry `409` conflict timing remain covered by the dedicated delivery/worker tests; this suite stays deterministic and fast |
 | Filled environment | The demo environment file was created outside the repository under the temp directory; no bootstrap key, user API key, or plaintext secret was committed |
 | Next task | M5.1 — Structured logging. |
+
+---
+
+## M5.1 — Structured logging
+
+*Goal:* Pino JSON logs with request/job IDs and event, delivery, and attempt IDs; redact Authorization, X-Bootstrap-Key, API keys, signing secrets, and payload bodies so one delivery can be traced through API, queue, and worker without leaking credentials.
+
+*Done when:* A single delivery can be traced through API, queue, and worker with redacted structured JSON logs.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Structured logger module | Pino 10.4.0 JSON logger, `silent` default in tests and `info` otherwise, stdout output, shared default logger, plus sync stderr destination for CLI errors; recursive plain-field/string redaction and custom `err`/`req`/`res` serializers behind Pino `redact` paths | `BackEnd/src/logging/logger.ts` |
+| 2 | Request logging | `pino-http` 11.0.0 middleware mounted before body parsing: UUID request IDs returned as `X-Request-Id`, sanitized request metadata and status-only responses, no request/response bodies, request context for event/delivery IDs, and level mapping (`info`/`warn`/`error`) | `BackEnd/src/logging/http.ts`, `BackEnd/src/http/app.ts` |
+| 3 | API trace logs and error logs | Event ingestion, per-delivery enqueue success/failure, and manual-retry enqueue logs carry `request_id`, `event_id`, `delivery_id`, and `job_id`; 500-class failures log through the request logger with a redacted error while responses stay D18-safe | `BackEnd/src/http/events.ts`, `BackEnd/src/http/deliveries.ts`, `BackEnd/src/http/errors.ts` |
+| 4 | Worker attempt logs | Job logger carries `job_id` (BullMQ job ID = delivery ID) and `delivery_id`; claims add `event_id`; the result transaction returns the created `attempt_id`, and result logs add attempt number, status, classification, status code, error code, retry delay, and next attempt time; worker `error`/`failed` listeners emit structured JSON | `BackEnd/src/worker/delivery-processor.ts`, `BackEnd/src/worker/delivery-worker.ts` |
+| 5 | Sweeper, queue, and Redis logs | Each sweep pass gets a `sweep_id`; recovery logs include delivery/job IDs, delay, and pass counts; failed sweeps log `sweep_id` and the redacted error; BullMQ queue and ioredis error listeners emit structured JSON | `BackEnd/src/worker/delivery-sweeper.ts`, `BackEnd/src/queue/delivery-queue.ts`, `BackEnd/src/redis/client.ts` |
+| 6 | Runtime and CLI wiring | Process logger flows through `startServer` and `startRuntime` to HTTP, queue, Redis, worker, and sweeper; startup/config errors are Pino JSON; provision, demo, and verifier CLI errors use Pino stderr while human results and the one-time provisioning key stay operator stdout output | `BackEnd/src/main.ts`, `BackEnd/src/runtime.ts`, `BackEnd/src/server.ts`, `BackEnd/src/cli/provision.ts`, `BackEnd/src/cli/demo.ts`, `BackEnd/src/cli/verify-webhook.ts` |
+| 7 | Logging tests and redaction audit | Pino JSON shape and field/error/message redaction tests; HTTP request-ID and 500 redaction tests; an end-to-end API → queue → worker traceability test asserting event/delivery/attempt IDs and no secrets/payloads in any line; secret-handling audit updated to capture Pino output and check `sweep_id` | `BackEnd/tests/logging/logger.test.ts`, `BackEnd/tests/logging/traceability.test.ts`, `BackEnd/tests/security/secret-handling.test.ts`, `BackEnd/tests/support/log-capture.ts` |
+| 8 | Existing CLI test update | Verifier CLI tests inject a capturing Pino logger for the structured stderr error path | `BackEnd/tests/cli/verify-webhook.test.ts` |
+| 9 | Pinned dependencies | Exact `pino` 10.4.0 and `pino-http` 11.0.0 with lockfile entries | `BackEnd/package.json`, `BackEnd/package-lock.json` |
+| 10 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Structured-logging contract
+
+| Item | Behavior |
+|------|----------|
+| Output format | One Pino JSON object per line with standard `level`, `time`, `pid`, `hostname`, and `msg` fields; production writes to stdout, CLI errors to stderr |
+| Request IDs | Every HTTP request gets a server-generated UUID `request_id`, also returned in the `X-Request-Id` response header |
+| Request completion | One completion line per request with `request_id`, `req` (`id`, method, URL path, sanitized headers, remote address), `res` (status code only), and any handler-attached `event_id`/`delivery_id`/`delivery_count` |
+| Request privacy | No request or response bodies are logged; `Authorization`, `Proxy-Authorization`, `X-Bootstrap-Key`, and cookie headers serialize as `[REDACTED]` |
+| Field redaction | Sensitive field names are normalized (case/separators ignored), so `api_key`, `apiKey`, `signing_secret`, `signingSecret`, `signingSecretCiphertext`, `payload`, `raw_payload`, `rawPayload`, `response_body`, `body`, `secret`, and `token` fields become `[REDACTED]` recursively |
+| String/error redaction | `whk_` API keys, `whsec_` signing secrets, and `Authorization`/`X-Bootstrap-Key` assignments inside messages, nested strings, printf arguments, and Error messages/stacks are replaced with `[REDACTED]`; error type/message/stack remain available |
+| Event ingestion trace | `Event ingested` (info, `request_id`, `event_id`, `delivery_count`), `Delivery enqueued` per delivery (info, `request_id`, `event_id`, `delivery_id`, `job_id`), and enqueue failure (warn, same IDs plus sanitized `err`) |
+| Manual-retry trace | `Manual retry delivery enqueued` / `Manual retry enqueue failed` include `request_id`, original `event_id`, new `delivery_id`/`job_id`, and `source_delivery_id` |
+| Worker trace | `Delivery claimed` has `job_id`, `delivery_id`, `event_id`; `Delivery succeeded` / `Delivery retry scheduled` / `Delivery failed` add `attempt_id`, `attempt_number`, `delivery_status`, `classification`, `status_code`, `error_code`, `retry_delay_ms`, and `next_attempt_at` |
+| Sweeper trace | `Stale delivery re-enqueued` has `sweep_id`, `delivery_id`, `job_id`, and `delay_ms`; sweep summaries include `sweep_id`, `scanned`, and `enqueued`; failures include `sweep_id` and sanitized `err` |
+| Queue/Redis errors | Queue `error` and Redis client `error` listeners write structured `error` records with component and redacted error instead of swallowing or using `console` |
+| API 500 logging | Unhandled 500-class errors log `Unhandled request error` with a redacted `err`; responses remain the D18 `internal_error` body without stack traces |
+| CLI behavior | Provision/demo/verifier error output is Pino JSON on stderr; usage text and demo/verifier human results remain human-facing; the provisioned API key is printed once to stdout and never logged |
+| Payload debugging | Payload/response bodies are never logged by default; no approved opt-in flag was added in this slice (D19) |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Pinned dependencies | `npm install --save-exact pino@10.4.0 pino-http@11.0.0` and `npm ls pino pino-http --depth=0` | ✅ `pino@10.4.0`, `pino-http@11.0.0`, lockfile updated |
+| JSON logger and redaction | `npx vitest run tests/logging/logger.test.ts` (JSON shape, sensitive fields/headers, credential strings in messages/printf/errors, request IDs, 500 logs) | ✅ 6 tests passed |
+| End-to-end traceability | `npx vitest run tests/logging/traceability.test.ts` (real API + queue + worker delivery; checks request/event/delivery/job/attempt IDs and absence of API key, bootstrap key, signing secret, payload, and response markers) | ✅ 2 tests passed |
+| Enqueue failure audit | Same traceability suite forces enqueue failure and verifies 202 response, warning with event/delivery/job IDs, redacted error, and no secret leakage | ✅ Passed |
+| Secret-handling regression | `npx vitest run tests/security/secret-handling.test.ts` (updated create-log and sweeper-failure assertions to inject Pino capture; verifies `sweep_id` and `[REDACTED]`) | ✅ 11 tests passed |
+| Verifier CLI regression | `npx vitest run tests/cli/verify-webhook.test.ts` (captures structured Pino stderr while preserving exit codes and human/JSON stdout) | ✅ 7 tests passed |
+| Focused M5.1 + audit suites | `npx vitest run tests/logging/logger.test.ts tests/logging/traceability.test.ts tests/security/secret-handling.test.ts` | ✅ 3 files, 19 tests passed |
+| Full test suite | `npm test` (`vitest run`) | ✅ 38 files, 512 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| Queue/Redis/worker/sweeper logs | Code paths reviewed and covered by existing worker/sweeper/queue integration suites plus logger redaction tests; no runtime `console` error output remains in `src` (only human CLI stdout output remains) | ✅ Full suite passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Run the logging suites | `npx vitest run tests/logging/logger.test.ts tests/logging/traceability.test.ts` |
+| Run the secret-handling audit | `npx vitest run tests/security/secret-handling.test.ts` |
+| Run verifier CLI tests | `npx vitest run tests/cli/verify-webhook.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| Inspect installed log versions | `npm ls pino pino-http --depth=0` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Exact pins | D35 requires exact Pino versions; `package.json` pins `pino` 10.4.0 and `pino-http` 11.0.0 with lockfile entries committed |
+| Default test level | `createLogger()` defaults to `silent` when `NODE_ENV=test` so existing tests do not emit logs; tests inject an in-memory destination (`createLogCapture`) and assert exact JSON lines |
+| Redaction layering | `redactSecrets` handles credential-shaped strings, the recursive sanitizer handles sensitive field names and nested structures, Pino `redact` paths cover raw header/field keys, and custom `req`/`err` serializers strip headers/bodies and preserve sanitized Error metadata |
+| Request serializer | `req` logs method, URL path, sanitized headers, remote address, and request ID, never the parsed body; `res` logs status code only |
+| Attempt ID visibility | The worker transaction now selects the inserted attempt ID and returns it with the recorded result so result/retry/failure lines can carry `attempt_id`; attempt numbering and commit semantics are unchanged |
+| Trace join keys | API lines and queue/worker lines join on `request_id` (API) and on `delivery_id` = `job_id` (BullMQ deterministic job ID); worker lines add `event_id` and `attempt_id` |
+| Payload debugging | No opt-in payload logging flag was added; D19 requires approved opt-in, which is not part of this slice |
+| CLI output separation | Provision/demo/verifier human output stays on stdout; CLI errors are structured Pino JSON on stderr, with usage text written separately; the one-time plaintext API key remains operator stdout output and is never passed to the logger |
+| Historical TODO notes | Earlier milestone notes that mention M5.1 deferrals remain as historical records; the entries above record what this slice closed |
+| No schema change | No Prisma schema, migration, or database behavior changed; only logging/observability code and dependencies were added |
+| Next task | M5.2 — Error contract. |

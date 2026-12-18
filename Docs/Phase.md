@@ -111,7 +111,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
-| M5.1 | Structured logging | Pino JSON with request/job IDs and event/delivery/attempt IDs; redact secrets and payloads. | One delivery can be traced through API, queue, and worker. |
+| ✅ M5.1 | Structured logging | Pino JSON with request/job IDs and event/delivery/attempt IDs; redact secrets and payloads. | One delivery can be traced through API, queue, and worker. |
 | M5.2 | Error contract | Apply the `{ error: { code, message, details? } }` shape and status codes; never leak stack traces in production. | Error responses match `decisions.md`. |
 | M5.3 | Graceful shutdown | On `SIGTERM`, stop HTTP and the worker, close BullMQ/Redis/Prisma, and avoid losing in-flight jobs. | Restart during work loses no delivery. |
 | M5.4 | Dependency failures | Define and test behavior for PostgreSQL and Redis outages; rely on fail-fast startup and the sweeper for recovery. | Failure behavior is documented and tested. |
