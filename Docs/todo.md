@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M4 — Read and Management APIs; next: M4.4 — API key management
+## Current milestone: M4 — Read and Management APIs; next: M4.5 — Postman collection
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -27,6 +27,7 @@
 | M4 | M4.1 — Event reads | ✅ Done | 2026-12-13 |
 | M4 | M4.2 — Delivery reads | ✅ Done | 2026-12-13 |
 | M4 | M4.3 — Endpoint management | ✅ Done | 2026-12-13 |
+| M4 | M4.4 — API key management | ✅ Done | 2026-12-18 |
 
 ---
 
@@ -1881,3 +1882,89 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Route order | `/endpoints` and `/endpoints/:id` are distinct; `POST /endpoints/:id/rotate-secret` cannot collide with `POST /endpoints`. |
 | No migration | The existing `endpoints(user_id, is_active)` and `endpoints(deleted_at)` indexes serve the list and soft-delete filters. |
 | Next task | M4.4 — API key management. |
+
+---
+
+## M4.4 — API key management
+
+*Goal:* Add bootstrap-only API-key administration: create a key for an explicit target user and return its plaintext once, list key metadata with D17 pagination, and hard-delete keys so revocation takes effect immediately.
+
+*Done when:* Admin flow works; user keys get `403`.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Create request validation | Strict Zod schema requiring an explicit UUID `user_id` and rejecting client-supplied key material and metadata | `BackEnd/src/api-keys/create-api-key.ts` |
+| 2 | API-key query, path, and representation | D17 `limit`/`offset` bounds, UUID path validation, and the five-field D34 representation plus optional one-time plaintext key | `BackEnd/src/api-keys/read-api-key.ts` |
+| 3 | API-key handlers | `POST` generates `whk_` keys and stores only hash/prefix/last_four, `GET` lists metadata across users with pagination, and `DELETE` hard-deletes by ID | `BackEnd/src/http/api-keys.ts` |
+| 4 | Route wiring | Mounts `POST /api/v1/api-keys`, `GET /api/v1/api-keys`, and `DELETE /api/v1/api-keys/:id` behind the existing bootstrap-only guard | `BackEnd/src/http/router.ts` |
+| 5 | API-key management tests | Create response/hash storage, immediate use, strict validation, unknown user, list ordering/pagination, empty envelope, query validation, hard delete and immediate revocation, malformed IDs, and auth boundaries | `BackEnd/tests/http/api-keys.test.ts` |
+| 6 | Secret-handling audit update | Confirms plaintext keys appear only in create responses and never in list responses or database rows; hashes are never returned | `BackEnd/tests/security/secret-handling.test.ts` |
+| 7 | Auth regression update | Bootstrap pass-through now sees the completed API-key list route instead of the pre-M4.4 404 | `BackEnd/tests/http/auth.test.ts` |
+| 8 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### API-key-management contract
+
+| Item | Behavior |
+|------|----------|
+| Authentication | Bootstrap-only via `X-Bootstrap-Key`; missing or invalid bootstrap key returns `401 unauthorized`; a valid user key on either header returns `403 forbidden` (D6/D18) |
+| Create body | `{ "user_id": "<uuid>" }` required; missing, malformed, or non-UUID values return `400 validation_error`; unknown fields such as `key`, `api_key`, `key_hash`, `prefix`, `last_four`, `id`, and `created_at` are rejected (D7/D29/D34) |
+| Create target | The target user must already exist; an unknown `user_id` returns `404 not_found` and creates no key (D7/D18) |
+| Create success | `201` with `{ id, user_id, prefix, last_four, created_at, api_key }`; the plaintext `whk_` key is returned exactly once (D3/D34) |
+| Key storage | Generates `whk_` + 32 random bytes as base64url; stores only SHA-256 `key_hash`, the 8-character `prefix`, and `last_four`; no plaintext key is persisted (D3) |
+| Create side effect | A newly created key authenticates user routes immediately using `Authorization: Bearer <key>` |
+| List | Across all users, `created_at DESC, id DESC`, D17 `limit` 1–100 (default 20) and `offset >= 0` (default 0), envelope `{ data, pagination: { limit, offset, total } }` (D17/D34) |
+| List representation | `id`, `user_id`, `prefix`, `last_four`, `created_at`; never `api_key`, `key_hash`, or ownership metadata not in D34 (D3/D34) |
+| List validation | Invalid/out-of-range `limit` or `offset` returns `400 validation_error`; an empty database returns `data: []` with `total: 0` |
+| DELETE | Hard-deletes the key row and returns `204`; the user remains; repeated or unknown IDs return `404 not_found`; malformed IDs return `400 validation_error` (D16/D18/D24/D29) |
+| Revocation | A deleted key is absent from the database, so the very next request using it returns `401 unauthorized` (D24) |
+| Error safety | Responses never include plaintext keys except the create response, never include `key_hash`, and validation errors do not echo submitted key material |
+| No schema change | The existing `api_keys` table and `api_keys(user_id)` index serve the routes; no migration was added |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Create returns plaintext once with D34 fields | Created a key for an explicit user and inspected keys/body | ✅ `201` with `id`, `user_id`, `prefix`, `last_four`, `created_at`, `api_key`; `api_key` matched `whk_...` |
+| Only approved metadata is stored | Recomputed `hashApiKey` of the returned key and queried the stored row and raw JSON | ✅ Stored hash matched; no plaintext key in row; prefix/last_four matched; lookup by hash found the key |
+| New key authenticates immediately | Listed events with the newly created key | ✅ `200` with empty list envelope |
+| Create validation | Tested missing/null/non-string/malformed `user_id`, unknown user, and injected key metadata fields | ✅ `400 validation_error` for malformed/missing/extra fields; `404 not_found` for unknown user; no key created |
+| Auth boundary | Called POST/GET/DELETE with no key, wrong bootstrap key, user key in `X-Bootstrap-Key`, and user key in `Authorization` | ✅ `401 unauthorized` or `403 forbidden` as documented; no mutation occurred |
+| List across users and hides secrets | Provisioned two users, created a third key, listed all keys | ✅ All three returned in `created_at DESC` order with only five D34 fields; plaintext keys and hashes absent |
+| List pagination/order | Set distinct `created_at` values, requested `?limit=2&offset=1` | ✅ Returned correct slice with `{ limit: 2, offset: 1, total: 4 }` |
+| Empty list envelope | Removed all keys and requested the list | ✅ `{ data: [], pagination: { limit: 20, offset: 0, total: 0 } }` |
+| List query validation | Tested `limit=0/101/2.5/abc` and `offset=-1/1.5` | ✅ Every case returned `400 validation_error` |
+| Delete and immediate revocation | Used a key successfully, deleted it through the admin route, then reused it; also listed and checked the user row | ✅ `204`; row removed; next request `401 unauthorized`; user and original key retained; deleted key absent from list |
+| Delete error cases | Repeated delete, random UUID delete, and malformed ID delete | ✅ Repeated/unknown `404 not_found`; malformed `400 validation_error` |
+| Rotation flow (D24) | Created a replacement key, confirmed both keys worked, deleted the old key, then reused both | ✅ Old key returned `401 unauthorized`; replacement stayed `200` |
+| Secret-handling regression | Extended audit to create/list API keys and dump database rows | ✅ Plaintext only in create response; hash never returned; plaintext absent from dump |
+| Focused suites | `npx vitest run tests/http/api-keys.test.ts tests/http/auth.test.ts tests/security/secret-handling.test.ts` | ✅ 3 files, 38 tests passed |
+| Full suite | `npm test` | ✅ 35 files, 480 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d` |
+| Run the API-key and regression suites | `npx vitest run tests/http/api-keys.test.ts tests/http/auth.test.ts tests/security/secret-handling.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| Create a key | `POST /api/v1/api-keys` with `X-Bootstrap-Key: <bootstrap-key>` and `{ "user_id": "<user-id>" }` |
+| List keys | `GET /api/v1/api-keys?limit=20&offset=0` with `X-Bootstrap-Key: <bootstrap-key>` |
+| Delete a key | `DELETE /api/v1/api-keys/<api-key-id>` with `X-Bootstrap-Key: <bootstrap-key>` |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Completion state | The previous commit added the M4.4 validators and handlers without routes, tests, or docs; this slice wired the routes, added tests, and verified the full suite. |
+| Admin boundary | The bootstrap middleware on `/api-keys` derives admin authority; valid user keys on either header receive `403`, while missing or wrong credentials receive `401` (D6/D18). |
+| Plaintext field name | The create response uses `api_key` for the one-time plaintext value; this is the implementation name paired with the D34 metadata fields, mirroring `signing_secret` on endpoint create/rotate. |
+| Key rotation | D24 has no dedicated rotation route: create a new key with `POST /api/v1/api-keys` and delete the old key with `DELETE /api/v1/api-keys/:id`. |
+| Delete scope | Because `/api-keys` is admin-only, DELETE can remove any user's key by ID; it never deletes the user. |
+| Target user | Creation does not auto-provision users; an unknown `user_id` returns `404`, so users are still provisioned by the existing CLI or seeded out of band. |
+| Pagination convention | API-key list reuses the D17 coercion and bounds behavior of the other list endpoints; invalid query values map to the standard D18 `validation_error`. |
+| Scope | This slice completes API-key management; the Postman collection (M4.5) and M4 API test pass (M4.6) remain open. |
+| Next task | M4.5 — Postman collection. |

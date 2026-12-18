@@ -119,6 +119,14 @@ describe("secret handling audit", () => {
     expect(created.status).toBe(201);
     const signingSecret = created.body.signing_secret as string;
 
+    const adminKey = await request(apiApp())
+      .post("/api/v1/api-keys")
+      .set("X-Bootstrap-Key", bootstrapApiKey)
+      .set("Content-Type", "application/json")
+      .send(JSON.stringify({ user_id: provisioned.user.id }));
+    expect(adminKey.status).toBe(201);
+    const adminPlaintextApiKey = adminKey.body.api_key as string;
+
     // Populate events and deliveries so the dump covers every table.
     const ingestion = await ingestEvent(provisioned);
     expect(ingestion.status).toBe(202);
@@ -133,11 +141,45 @@ describe("secret handling audit", () => {
 
     const dump = await dumpDatabase();
 
-    // The ciphertext and the API key hash are present; neither plaintext is.
+    // The ciphertext and the API key hashes are present; no plaintext is.
     expect(dump).toContain(stored.signingSecretCiphertext);
     expect(dump).toContain(hashApiKey(provisioned.plaintextApiKey));
+    expect(dump).toContain(hashApiKey(adminPlaintextApiKey));
     expect(dump).not.toContain(signingSecret);
     expect(dump).not.toContain(provisioned.plaintextApiKey);
+    expect(dump).not.toContain(adminPlaintextApiKey);
+  });
+
+  it("does not expose API keys on the admin read surface", async () => {
+    const provisioned = await provision();
+    const created = await request(apiApp())
+      .post("/api/v1/api-keys")
+      .set("X-Bootstrap-Key", bootstrapApiKey)
+      .set("Content-Type", "application/json")
+      .send(JSON.stringify({ user_id: provisioned.user.id }));
+    expect(created.status).toBe(201);
+    const plaintextApiKey = created.body.api_key as string;
+    const keyHash = hashApiKey(plaintextApiKey);
+
+    const listed = await request(apiApp())
+      .get("/api/v1/api-keys")
+      .set("X-Bootstrap-Key", bootstrapApiKey);
+
+    expect(listed.status).toBe(200);
+    const serialized = JSON.stringify(listed.body);
+    expect(serialized).not.toContain(plaintextApiKey);
+    expect(serialized).not.toContain(keyHash);
+    expect(serialized).not.toContain(provisioned.plaintextApiKey);
+    expect(serialized).not.toContain(hashApiKey(provisioned.plaintextApiKey));
+    expect(listed.body.data[0]).not.toHaveProperty("api_key");
+    expect(listed.body.data[0]).not.toHaveProperty("key_hash");
+
+    const deleted = await request(apiApp())
+      .delete(`/api/v1/api-keys/${created.body.id}`)
+      .set("X-Bootstrap-Key", bootstrapApiKey);
+    expect(deleted.status).toBe(204);
+    expect(JSON.stringify(deleted.body)).not.toContain(plaintextApiKey);
+    expect(JSON.stringify(deleted.body)).not.toContain(keyHash);
   });
 
   it("returns the signing secret only in the create response", async () => {
@@ -267,6 +309,44 @@ describe("secret handling audit", () => {
       expect(response.status).toBe(200);
       expect(JSON.stringify(response.body)).not.toContain(signingSecret);
     }
+  });
+
+  it("returns an API key's plaintext only on create and never lists its hash", async () => {
+    const provisioned = await provision();
+    const created = await request(apiApp())
+      .post("/api/v1/api-keys")
+      .set("X-Bootstrap-Key", bootstrapApiKey)
+      .set("Content-Type", "application/json")
+      .send(JSON.stringify({ user_id: provisioned.user.id }));
+
+    expect(created.status).toBe(201);
+    const plaintextKey = created.body.api_key as string;
+    const keyHash = hashApiKey(plaintextKey);
+    expect(Object.keys(created.body)).toEqual([
+      "id",
+      "user_id",
+      "prefix",
+      "last_four",
+      "created_at",
+      "api_key",
+    ]);
+    expect(JSON.stringify(created.body)).not.toContain(keyHash);
+
+    const listed = await request(apiApp())
+      .get("/api/v1/api-keys")
+      .set("X-Bootstrap-Key", bootstrapApiKey);
+
+    expect(listed.status).toBe(200);
+    for (const item of listed.body.data) {
+      expect(item).not.toHaveProperty("api_key");
+      expect(item).not.toHaveProperty("key_hash");
+    }
+    expect(JSON.stringify(listed.body)).not.toContain(plaintextKey);
+    expect(JSON.stringify(listed.body)).not.toContain(keyHash);
+
+    const dump = await dumpDatabase();
+    expect(dump).toContain(keyHash);
+    expect(dump).not.toContain(plaintextKey);
   });
 
   it("does not echo submitted secrets or internal error text in responses", async () => {

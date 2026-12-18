@@ -1,6 +1,12 @@
 import { Router } from "express";
 
 import {
+  createApiKeyDeleteHandler,
+  createApiKeyHandler,
+  createApiKeyListHandler,
+  type ApiKeyRoutesOptions,
+} from "./api-keys.js";
+import {
   createBootstrapAuthMiddleware,
   createUserAuthMiddleware,
 } from "./auth.js";
@@ -28,7 +34,8 @@ import {
 } from "./events.js";
 
 export interface ApiRouterOptions
-  extends EndpointRoutesOptions,
+  extends ApiKeyRoutesOptions,
+    EndpointRoutesOptions,
     EventRoutesOptions,
     DeliveryRoutesOptions {
   bootstrapApiKey: string;
@@ -53,6 +60,12 @@ export function createApiRouter(options: ApiRouterOptions): Router {
   router.use("/deliveries", requireUserAuth);
 
   router.use("/api-keys", requireBootstrapAuth);
+
+  // M4.4: API key management is bootstrap-only, hard-deletes, and returns
+  // each plaintext key exactly once at creation (D3/D6/D16/D34).
+  router.post("/api-keys", createApiKeyHandler(options));
+  router.get("/api-keys", createApiKeyListHandler(options));
+  router.delete("/api-keys/:id", createApiKeyDeleteHandler(options));
 
   router.post("/endpoints", createEndpointHandler(options));
 

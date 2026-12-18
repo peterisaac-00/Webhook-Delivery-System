@@ -158,8 +158,12 @@ describe("bootstrap key authentication", () => {
       .get("/api/v1/api-keys")
       .set("X-Bootstrap-Key", bootstrapApiKey);
 
-    // API-key management arrives in M4.4, so passing auth reaches the 404.
-    expect(response.status).toBe(404);
+    // The M4.4 list handler proves the request passed bootstrap auth.
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      data: [],
+      pagination: { limit: 20, offset: 0, total: 0 },
+    });
   });
 
   it("rejects a missing bootstrap key with 401", async () => {
