@@ -153,13 +153,14 @@ describe("authentication boundary matrix", () => {
     const user = await provision("matrix-user@example.com");
 
     const expectedStatuses: Record<string, number> = {
-      "post /api/v1/endpoints": 400,
+      // No Content-Type is sent, so JSON-body routes reject the media type
+      // before body validation (D29).
+      "post /api/v1/endpoints": 415,
       "get /api/v1/endpoints": 200,
       [`get /api/v1/endpoints/${MISSING_ID}`]: 404,
-      [`patch /api/v1/endpoints/${MISSING_ID}`]: 400,
+      [`patch /api/v1/endpoints/${MISSING_ID}`]: 415,
       [`delete /api/v1/endpoints/${MISSING_ID}`]: 404,
       [`post /api/v1/endpoints/${MISSING_ID}/rotate-secret`]: 404,
-      // No Content-Type is sent, so ingestion rejects the media type first.
       "post /api/v1/events": 415,
       "get /api/v1/events": 200,
       [`get /api/v1/events/${MISSING_ID}`]: 404,
@@ -212,7 +213,7 @@ describe("authentication boundary matrix", () => {
 
   it("lets the bootstrap key pass authentication on every admin route", async () => {
     const expectedStatuses: Record<string, number> = {
-      "post /api/v1/api-keys": 400,
+      "post /api/v1/api-keys": 415,
       "get /api/v1/api-keys": 200,
       [`delete /api/v1/api-keys/${MISSING_ID}`]: 404,
     };

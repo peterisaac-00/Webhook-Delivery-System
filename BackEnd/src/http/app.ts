@@ -3,7 +3,11 @@ import type { Logger } from "pino";
 
 import { createHttpLogger } from "../logging/http.js";
 import { defaultLogger } from "../logging/logger.js";
-import { errorHandler, notFoundHandler } from "./errors.js";
+import {
+  errorHandler,
+  fallbackErrorHandler,
+  notFoundHandler,
+} from "./errors.js";
 import { createApiRouter, type ApiRouterOptions } from "./router.js";
 
 /** D29: request bodies are capped at 1 MiB. */
@@ -61,6 +65,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   app.use(notFoundHandler);
   app.use(errorHandler);
+  app.use(fallbackErrorHandler);
 
   return app;
 }

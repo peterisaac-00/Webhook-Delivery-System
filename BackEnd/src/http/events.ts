@@ -127,14 +127,6 @@ export function createEventHandler(options: EventRoutesOptions): RequestHandler 
         throw new AppError(401, "unauthorized", "Missing or invalid credentials");
       }
 
-      if (!request.is("application/json")) {
-        throw new AppError(
-          415,
-          "unsupported_media_type",
-          "Unsupported request media type",
-        );
-      }
-
       const input = parseCreateEventInput(request.body);
 
       const rawPayload =

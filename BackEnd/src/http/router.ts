@@ -10,6 +10,7 @@ import {
   createBootstrapAuthMiddleware,
   createUserAuthMiddleware,
 } from "./auth.js";
+import { requireJsonContentType } from "./content-type.js";
 import {
   createDeliveryAttemptsHandler,
   createDeliveryDetailHandler,
@@ -63,23 +64,35 @@ export function createApiRouter(options: ApiRouterOptions): Router {
 
   // M4.4: API key management is bootstrap-only, hard-deletes, and returns
   // each plaintext key exactly once at creation (D3/D6/D16/D34).
-  router.post("/api-keys", createApiKeyHandler(options));
+  router.post(
+    "/api-keys",
+    requireJsonContentType,
+    createApiKeyHandler(options),
+  );
   router.get("/api-keys", createApiKeyListHandler(options));
   router.delete("/api-keys/:id", createApiKeyDeleteHandler(options));
 
-  router.post("/endpoints", createEndpointHandler(options));
+  router.post(
+    "/endpoints",
+    requireJsonContentType,
+    createEndpointHandler(options),
+  );
 
   // M4.3: endpoint management is owner-scoped and soft-deletes on DELETE.
   router.get("/endpoints", createEndpointListHandler(options));
   router.get("/endpoints/:id", createEndpointDetailHandler(options));
-  router.patch("/endpoints/:id", createEndpointUpdateHandler(options));
+  router.patch(
+    "/endpoints/:id",
+    requireJsonContentType,
+    createEndpointUpdateHandler(options),
+  );
   router.delete("/endpoints/:id", createEndpointDeleteHandler(options));
   router.post(
     "/endpoints/:id/rotate-secret",
     createEndpointRotateSecretHandler(options),
   );
 
-  router.post("/events", createEventHandler(options));
+  router.post("/events", requireJsonContentType, createEventHandler(options));
 
   // M4.1: event reads are owner-scoped through the authenticated user API key.
   router.get("/events", createEventListHandler(options));
