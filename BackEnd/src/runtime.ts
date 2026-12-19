@@ -2,6 +2,10 @@ import type { Logger } from "pino";
 
 import type { AppConfig, ProcessRole } from "./config/env.js";
 import { createPrismaClient } from "./db/client.js";
+import {
+  runShutdownSteps,
+  runShutdownStepsConcurrently,
+} from "./lifecycle.js";
 import { defaultLogger } from "./logging/logger.js";
 import { createDeliveryQueue } from "./queue/delivery-queue.js";
 import { startServer, type RunningServer } from "./server.js";
@@ -60,28 +64,47 @@ async function startWorkerOnly(
       logger,
     });
 
+    let closing: Promise<void> | undefined;
+
     return {
       role: config.processRole,
       worker,
-      async close() {
-        try {
-          await sweeper.close();
-        } finally {
+      close() {
+        closing ??= (async () => {
+          let failure: { error: unknown } | undefined;
+
           try {
-            await worker.close();
-          } finally {
-            try {
-              await deliveryQueue.close();
-            } finally {
-              await prisma.$disconnect();
-            }
+            // Drain active jobs and stop the recovery loop before removing the
+            // PostgreSQL and BullMQ resources they depend on.
+            await runShutdownStepsConcurrently([
+              () => sweeper.close(),
+              () => worker.close(),
+            ]);
+          } catch (error) {
+            failure = { error };
           }
-        }
+
+          try {
+            await runShutdownSteps([
+              () => deliveryQueue.close(),
+              () => prisma.$disconnect(),
+            ]);
+          } catch (error) {
+            failure ??= { error };
+          }
+
+          if (failure !== undefined) {
+            throw failure.error;
+          }
+        })();
+        return closing;
       },
     };
   } catch (error) {
-    await deliveryQueue.close().catch(() => undefined);
-    await prisma.$disconnect().catch(() => undefined);
+    await runShutdownSteps([
+      () => deliveryQueue.close(),
+      () => prisma.$disconnect(),
+    ]).catch(() => undefined);
     throw error;
   }
 }
@@ -125,24 +148,46 @@ export async function startRuntime(
       logger,
     });
 
+    let closing: Promise<void> | undefined;
+
     return {
       role: config.processRole,
       server,
       worker,
-      async close() {
-        try {
-          await sweeper.close();
-        } finally {
+      close() {
+        closing ??= (async () => {
+          let failure: { error: unknown } | undefined;
+
           try {
-            await worker.close();
-          } finally {
-            await server.close();
+            // Stop accepting HTTP, stop fetching jobs, and stop sweeping at the
+            // same time. In-flight HTTP requests and active jobs drain before
+            // the shared queue/Redis/Prisma resources are closed below.
+            await runShutdownStepsConcurrently([
+              () => server.stopHttp(),
+              () => worker.close(),
+              () => sweeper.close(),
+            ]);
+          } catch (error) {
+            failure = { error };
           }
-        }
+
+          try {
+            // Idempotently reuses the already-started HTTP drain, then closes
+            // the queue, Redis, and Prisma.
+            await server.close();
+          } catch (error) {
+            failure ??= { error };
+          }
+
+          if (failure !== undefined) {
+            throw failure.error;
+          }
+        })();
+        return closing;
       },
     };
   } catch (error) {
-    await server.close();
+    await server.close().catch(() => undefined);
     throw error;
   }
 }

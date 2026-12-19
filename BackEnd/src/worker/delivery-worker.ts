@@ -83,16 +83,15 @@ export async function startDeliveryWorker(
     throw error;
   }
 
-  let closed = false;
+  let closing: Promise<void> | undefined;
 
   return {
     worker,
-    async close() {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      await worker.close();
+    close() {
+      // BullMQ's non-forced close stops fetching new jobs and waits for active
+      // jobs to finish before closing its Redis connections.
+      closing ??= worker.close();
+      return closing;
     },
   };
 }

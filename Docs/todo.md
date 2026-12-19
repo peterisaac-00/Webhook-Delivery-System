@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M5 — Hardening (M5.2 complete); next: M5.3 — Graceful shutdown
+## Current milestone: M5 — Hardening (M5.3 complete); next: M5.4 — Dependency failures
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -32,6 +32,7 @@
 | M4 | M4.6 — API tests | ✅ Done | 2026-12-18 |
 | M5 | M5.1 — Structured logging | ✅ Done | 2026-12-18 |
 | M5 | M5.2 — Error contract | ✅ Done | 2026-12-19 |
+| M5 | M5.3 — Graceful shutdown | ✅ Done | 2026-12-19 |
 
 ---
 
@@ -2287,3 +2288,82 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Malformed `details` | Body-parser and auth/404/conflict/size/media-type errors keep `details` omitted (D18 marks it optional); validation and SSRF errors carry a plain `details` object |
 | Raw payload mapping | `raw_payload` extraction failures continue to surface as `400 validation_error` ("Request body could not be read") through the existing handler; no response text or payload is echoed |
 | Next task | M5.3 — Graceful shutdown. |
+
+---
+
+## M5.3 — Graceful shutdown
+
+*Goal:* On `SIGTERM`, stop HTTP and the worker, close BullMQ/Redis/Prisma, and avoid losing in-flight jobs.
+
+*Done when:* Restart during work loses no delivery.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Signal handlers | `installShutdownHandlers` listens for `SIGTERM` and `SIGINT`, starts shutdown once, ignores repeated signals while draining, logs received/ignored/completed/failed with signal, role, and duration, sets process exit code `0`/`1`, and removes listeners on uninstall; signal target is injectable for tests | `BackEnd/src/shutdown.ts`, `BackEnd/src/main.ts` |
+| 2 | HTTP drain phase | `RunningServer.stopHttp()` immediately stops accepting connections via `server.close()`, closes idle keep-alive sockets, and resolves only after in-flight HTTP requests finish without closing shared resources; adds a `routes` test seam to `startServer` | `BackEnd/src/server.ts` |
+| 3 | Idempotent resource close | `RunningServer.close()` shares one close promise and runs HTTP drain, BullMQ queue close, ioredis quit/disconnect, and Prisma disconnect through failure-tolerant cleanup helpers; worker `close()` shares one non-forced BullMQ close promise | `BackEnd/src/server.ts`, `BackEnd/src/worker/delivery-worker.ts`, `BackEnd/src/lifecycle.ts` |
+| 4 | Runtime drain ordering | API+worker mode stops HTTP acceptance, worker fetching, and the sweeper concurrently, waits for in-flight requests and active jobs to finish, then closes BullMQ/Redis/Prisma; worker-only mode drains sweeper and active jobs before closing resources; repeated/concurrent `close()` calls reuse the same promise, and startup failures still clean up every resource | `BackEnd/src/runtime.ts` |
+| 5 | Shutdown tests | Signal handling (`SIGTERM`, `SIGINT`, repeat signal, uninstall, redacted failure/exit code), HTTP in-flight drain and rejection of new connections, active delivery drain plus queued-job recovery after restart, and end-to-end `SIGTERM` during an API-triggered in-flight delivery | `BackEnd/tests/server/graceful-shutdown.test.ts` |
+| 6 | Milestone record | Deliverables, shutdown contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Shutdown contract
+
+| Item | Behavior |
+|------|----------|
+| Triggers | `SIGTERM` and `SIGINT` are installed by `main.ts` after the runtime starts and before readiness logs are written |
+| First signal | Logs `Shutdown signal received` (`component: "shutdown"`, `signal`, `process_role`) and starts the runtime drain |
+| Repeated signal | Logs `Shutdown already in progress; signal ignored` and reuses the same shutdown promise; active requests/jobs are never interrupted |
+| HTTP stop | New connections are refused immediately; idle keep-alive sockets are closed; in-flight HTTP requests run to completion before shutdown continues |
+| Worker stop | Non-forced BullMQ `worker.close()` stops fetching new jobs and waits for active jobs to finish, including their result transaction and delayed-job move |
+| Queued jobs | Waiting/delayed BullMQ jobs stay in Redis across shutdown and are consumed after restart by the next worker |
+| Sweeper stop | Timer is cleared and any in-flight sweep pass is awaited before its database/queue dependencies close |
+| API+worker (`all`) order | Stop HTTP, worker, and sweeper concurrently -> await all three drains -> close BullMQ queue -> close ioredis -> disconnect Prisma |
+| Worker-only order | Stop sweeper and worker concurrently -> await active job -> close BullMQ queue -> disconnect Prisma |
+| API-only order | Stop HTTP and await in-flight requests -> close BullMQ queue -> close ioredis -> disconnect Prisma |
+| Failure handling | Every cleanup step is attempted even if an earlier step fails; the first failure is rethrown. The signal path logs `Graceful shutdown failed` with a redacted `err` and sets exit code `1`; success sets exit code `0` and logs `Graceful shutdown completed` with `duration_ms` |
+| Idempotency | `stopHttp()`, server `close()`, worker `close()`, and runtime `close()` are safe to call repeatedly and concurrently and return the shared in-progress promise |
+| Forced timeout | None in v1: shutdown waits for in-flight work to finish rather than aborting it, so no delivery is dropped by a timer |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| `SIGTERM` handled once | Emitted `SIGTERM` against a fake runtime with a blocked close; verified one close call, `Shutdown signal received`, and no exit code while draining | ✅ Passed |
+| Repeat signal ignored | Emitted a second `SIGTERM` during the drain; verified one close call and the warning log | ✅ Passed |
+| Completion log and exit code | Released the runtime close; verified `Graceful shutdown completed` with `signal`, `process_role`, `component`, `duration_ms`, and exit code `0` | ✅ Passed |
+| `SIGINT` and uninstall | Emitted `SIGINT`, verified the completed log, then uninstalled and confirmed both listeners were removed and further emits did nothing | ✅ Passed |
+| Failure handling and redaction | Made close reject with an error containing API key, signing secret, and bootstrap key; verified exit code `1`, `Graceful shutdown failed`, `[REDACTED]`, and no plaintext credentials in logs | ✅ Passed |
+| HTTP drain | Held a test route open, called `stopHttp()`; verified the listener stopped immediately, a new connection was refused, the in-flight response still returned `200`, and only then did `stopHttp()` resolve | ✅ Passed |
+| Resource close | After `running.close()` verified the HTTP server was not listening, ioredis reached `end`, and BullMQ's queue close promise was recorded; concurrent `close()` calls resolved | ✅ Passed |
+| Restart under load loses no delivery | With worker concurrency `1`, held delivery #1 in-flight, queued delivery #2, started shutdown; verified shutdown waited, delivery #1 completed `success` with one attempt, delivery #2 stayed `pending` with its job `waiting` in Redis; started a new worker runtime and verified delivery #2 completed `success` with one attempt and exactly two attempts total | ✅ Passed |
+| `SIGTERM` on full runtime | Started `PROCESS_ROLE=all`, ingested an event via the API to a held receiver, emitted `SIGTERM`; verified HTTP stopped accepting immediately, the worker stayed open during the active job, then after release the delivery succeeded with one attempt, the worker closed, Redis/queue closed, the completed shutdown log was written, and no credentials/payload appeared in logs | ✅ Passed |
+| Focused shutdown suite | `npx vitest run tests/server/graceful-shutdown.test.ts` | ✅ 1 file, 6 tests passed |
+| Full test suite | `npm test` (`vitest run`) | ✅ 40 files, 529 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d --wait` |
+| Run the shutdown suite | `npx vitest run tests/server/graceful-shutdown.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| Stop a running process gracefully | Send `SIGTERM` (or press Ctrl+C for `SIGINT`) to the running `npm start`/`npm run dev` process |
+
+### Notes
+
+| Topic | Note |
+|------|------|
+| No schema or dependency change | Only shutdown/lifecycle code and tests changed; Prisma schema, migrations, `package.json`, and lockfile are untouched |
+| Drain ordering | HTTP draining and worker draining start together in `all` mode so neither stops accepting new work late; shared Redis/Prisma resources stay open until both finish |
+| BullMQ drain semantics | `startDeliveryWorker.close()` relies on BullMQ's non-forced `Worker.close()`, which stops job fetching and waits for active jobs; waiting/delayed jobs remain persisted in Redis |
+| Idempotent close fix | `server.close()`, `worker.close()`, and runtime `close()` now share the in-progress promise instead of returning early or marking closed before cleanup finishes |
+| Failure-tolerant cleanup | `runShutdownSteps()` attempts every cleanup step and rethrows the first error; `runShutdownStepsConcurrently()` starts independent drains together and waits for all to settle |
+| Signal test seam | `installShutdownHandlers` accepts an injectable signal target, so tests emit real `SIGTERM`/`SIGINT` events against an `EventEmitter` without affecting the test process |
+| Startup failure cleanup | Existing startup failure paths now use the same failure-tolerant cleanup helper so queue, Redis, and Prisma cleanup still all run if one fails |
+| HTTP keep-alive | `server.closeIdleConnections()` runs immediately after `server.close()` so idle keep-alive sockets from clients like `fetch` do not hold shutdown open |
+| No forced-exit timer | Shutdown waits for active work; a second signal is ignored and logged. Operators that need a hard kill can send a platform force-kill outside the application |
+| Next task | M5.4 — Dependency failures. |

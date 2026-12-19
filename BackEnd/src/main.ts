@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { ConfigError, loadConfig } from "./config/env.js";
 import { createLogger } from "./logging/logger.js";
 import { startRuntime } from "./runtime.js";
+import { installShutdownHandlers } from "./shutdown.js";
 
 function loadLocalEnvironment(): void {
   try {
@@ -32,6 +33,9 @@ export async function run(): Promise<void> {
 
   try {
     const running = await startRuntime(config, { logger });
+    // Install SIGTERM/SIGINT handling before reporting readiness so an early
+    // stop signal drains instead of terminating the process abruptly.
+    installShutdownHandlers({ runtime: running, logger });
 
     if (running.server !== undefined) {
       logger.info(

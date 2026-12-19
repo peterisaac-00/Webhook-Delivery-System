@@ -1,6 +1,6 @@
 import type { Server } from "node:http";
 
-import type { Express } from "express";
+import type { Express, Router } from "express";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
 
@@ -8,6 +8,7 @@ import type { AppConfig } from "./config/env.js";
 import { createPrismaClient } from "./db/client.js";
 import type { PrismaClient } from "./generated/prisma/client.js";
 import { createApp } from "./http/app.js";
+import { runShutdownSteps } from "./lifecycle.js";
 import { defaultLogger } from "./logging/logger.js";
 import {
   createDeliveryQueue,
@@ -20,6 +21,8 @@ export interface StartServerOptions {
   config: AppConfig;
   /** Test seam for deterministic SSRF resolution/classification. */
   ssrf?: SsrfOptions;
+  /** Test seam for routes mounted before the API router (see `createApp`). */
+  routes?: Router;
   /** D19 structured logger shared by HTTP, queue, and Redis errors. */
   logger?: Logger;
 }
@@ -32,6 +35,16 @@ export interface RunningServer {
   deliveryQueue: DeliveryQueue;
   /** Actual bound port; differs from config when `PORT=0`. */
   port: number;
+  /**
+   * Stops accepting new connections and resolves once in-flight HTTP requests
+   * have finished, without closing shared queue/Redis/Prisma resources. Safe
+   * to call repeatedly and concurrently.
+   */
+  stopHttp(): Promise<void>;
+  /**
+   * Idempotent full close: stops HTTP, waits for in-flight requests, then
+   * closes the BullMQ queue, ioredis client, and Prisma client.
+   */
   close(): Promise<void>;
 }
 
@@ -67,6 +80,9 @@ function closeServer(server: Server): Promise<void> {
       }
       resolve();
     });
+    // Node stops accepting new connections immediately, but idle keep-alive
+    // sockets can otherwise hold the close callback open.
+    server.closeIdleConnections();
   });
 }
 
@@ -114,6 +130,7 @@ export async function startServer(
 
     const app = createApp({
       logger,
+      ...(options.routes === undefined ? {} : { routes: options.routes }),
       api: {
         prisma,
         bootstrapApiKey: options.config.bootstrapApiKey,
@@ -125,7 +142,13 @@ export async function startServer(
     });
     const server = await listen(app, options.config.port);
 
-    let closed = false;
+    let httpStopped: Promise<void> | undefined;
+    let closing: Promise<void> | undefined;
+
+    const stopHttp = (): Promise<void> => {
+      httpStopped ??= closeServer(server);
+      return httpStopped;
+    };
 
     return {
       app,
@@ -134,31 +157,23 @@ export async function startServer(
       redis,
       deliveryQueue,
       port: boundPort(server),
-      async close() {
-        if (closed) {
-          return;
-        }
-        closed = true;
-
-        try {
-          await closeServer(server);
-        } finally {
-          try {
-            await deliveryQueue.close();
-          } finally {
-            try {
-              await closeRedis(redis);
-            } finally {
-              await prisma.$disconnect();
-            }
-          }
-        }
+      stopHttp,
+      close() {
+        closing ??= runShutdownSteps([
+          stopHttp,
+          () => deliveryQueue.close(),
+          () => closeRedis(redis),
+          () => prisma.$disconnect(),
+        ]);
+        return closing;
       },
     };
   } catch (error) {
-    await deliveryQueue.close().catch(() => undefined);
-    await closeRedis(redis);
-    await prisma.$disconnect().catch(() => undefined);
+    await runShutdownSteps([
+      () => deliveryQueue.close(),
+      () => closeRedis(redis),
+      () => prisma.$disconnect(),
+    ]).catch(() => undefined);
     throw error;
   }
 }
