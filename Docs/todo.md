@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M6 — Validation and Delivery (in progress); M6.1 complete; next: M6.2 — k6 load test
+## Current milestone: M6 — Validation and Delivery (in progress); M6.2 complete; next: M6.3 — Deploy
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -36,6 +36,7 @@
 | M5 | M5.4 — Dependency failures | ✅ Done | 2026-12-19 |
 | M5 | M5.5 — Hardening tests | ✅ Done | 2026-12-19 |
 | M6 | M6.1 — Complete the test suite | ✅ Done | 2026-12-19 |
+| M6 | M6.2 — k6 load test | ✅ Done | 2026-12-19 |
 
 ---
 
@@ -2590,3 +2591,77 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Rotation semantics | No dual-secret support was added; the acceptance test locks the documented v1 behavior that rotation immediately replaces the old secret for subsequent deliveries |
 | Test-only slice | Production code, Prisma schema, migrations, dependencies, and scripts are unchanged; the suite only adds acceptance coverage, pins the documented timeout, and removes debug output |
 | Next task | M6.2 — k6 load test. |
+
+---
+
+## M6.2 — k6 load test
+
+*Goal:* Measure event ingestion and queue drain with k6 and commit a report with throughput, p95/p99 latency, error rate, and environment details, without adding numeric thresholds or a pass/fail gate (D21).
+
+*Done when:* Report is committed with environment details.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | k6 load script | Constant-arrival-rate `POST /api/v1/events` scenario with configurable rate/duration/payload, custom ingestion latency/success/throughput metrics, and teardown that polls the control server until every delivery is terminal; no thresholds (D21) | `LoadTests/k6/ingestion.js` |
+| 2 | Load-test stack harness | Starts the compiled real API and worker (`PROCESS_ROLE=all`), provisions a load user and matching endpoint, serves a temporary loopback receiver that returns `200 ok`, and exposes control endpoints for run start, stats, health, and shutdown; prints/writes the session JSON | `LoadTests/stack.mjs` |
+| 3 | SSRF-safe local receiver path | Uses the existing test seam to permit only the harness's exact loopback receiver address while the production SSRF classifier remains the default for every other address; no environment variable disables SSRF | `LoadTests/stack.mjs` |
+| 4 | Load-test guide | Setup, dedicated schema/Redis index, run commands, k6 variables, stack variables, and Linux `--add-host` note; k6 is invoked directly with `grafana/k6:2.4.0` and no npm script wraps it (D37) | `LoadTests/README.md` |
+| 5 | Committed load report | Environment details, methodology, measurement definitions, two measured runs (100 events/s offered and 30 events/s offered), throughput, p95/p99 latency, error rate, queue drain, delivery/receiver outcomes, and reproduction commands | `Docs/load-test-report.md` |
+| 6 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Load-test contract
+
+| Item | Behavior |
+|------|----------|
+| No thresholds | D21 is preserved: the k6 script has no `thresholds`; checks and metrics are reported with no numeric pass/fail gate |
+| Ingestion path | k6 sends authenticated JSON `POST /api/v1/events` requests with event type `load.test`; each event fans out to one active matching endpoint (`delivery_count = 1`) |
+| Queue drain | k6 setup marks a new measurement window; teardown polls `/control/stats` until `pending` and `retrying` are both zero or the drain timeout expires, then records drain seconds, pipeline seconds, delivery outcomes, and receiver counts |
+| Metrics | `ingestion_latency` (Trend, ms), `ingestion_success` (Rate), `ingested_events` / `created_deliveries` counters, `ingestion_throughput_events_per_second`, `delivery_throughput_events_per_second`, `queue_drain_seconds`, `queue_total_pipeline_seconds`, delivery counters, and receiver counters |
+| Real dependencies | Uses real PostgreSQL and Redis from Compose through the compiled application modules; no database, queue, or delivery client is mocked |
+| Isolation | Dedicated PostgreSQL schema `webhook_load` and Redis index `14` keep the load test away from development data and a running dev worker |
+| Harness-only receiver | Temporary loopback receiver returns `200 ok` immediately and records request/header/unique-event counts; it is not production code |
+| No production change | Adds load-test harness/report/docs only; production `src`, Prisma schema/migrations, `package.json`, and lockfile are unchanged |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Cover ingestion | Ran `RATE=100`, `DURATION=30s` and `RATE=30`, `DURATION=30s` through the real API with `grafana/k6:2.4.0` | ✅ 3,000 and 901 events ingested, all `202` with `delivery_count = 1` |
+| Cover queue drain | k6 teardown polled `/control/stats` until all deliveries reached terminal state; checked receiver accepted every delivery | ✅ Run A: 3,000/3,000 `success`, drain 42.406 s; Run B: 901/901 `success`, drain 0.063 s; 0 failed/retrying/pending, 0 retries (avg 1.0 attempt) |
+| Record throughput | Ingestion throughput from events / 30 s window; delivery throughput from total deliveries / full pipeline time | ✅ Run A: 100.0 events/s ingestion, 41.58 deliveries/s pipeline; Run B: 30.03 events/s ingestion, 29.98 deliveries/s pipeline |
+| Record p95/p99 latency | k6 custom `ingestion_latency` Trend | ✅ Run A: p95 1.65 s, p99 1.73 s; Run B: p95 79.58 ms, p99 118.45 ms |
+| Record error rate | k6 `ingestion_success` and `http_req_failed`; checks; receiver rejection counters | ✅ 0.00% ingestion errors in both runs; 6,004/6,004 and 1,806/1,806 checks passed; receiver 0 rejected, 0 missing headers |
+| Environment details committed | Report records OS, CPU, RAM, Node/npm, Docker/Compose, k6 version, PostgreSQL/Redis versions, process role, worker concurrency, schema/Redis index, transport/SSRF policy, logging, payload, and measurement definitions | ✅ `Docs/load-test-report.md` |
+| No numeric gate | Script contains no thresholds; both runs exited successfully with metrics only | ✅ D21 preserved |
+| Application log health | Scanned harness Pino JSON output from both runs | ✅ 19,507 log lines; 0 `warn`/`error`/`fatal` entries |
+| Type-check/build | `npm run build` (required before running harness, which imports compiled `BackEnd/dist`) | ✅ Passed |
+| No production change | `git diff --stat -- BackEnd/src BackEnd/prisma BackEnd/package.json BackEnd/package-lock.json` | ✅ Empty; only `LoadTests/` and docs changed |
+
+### Commands
+
+| Step | Command (from `BackEnd/` unless noted) |
+|------|------------------------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d --wait` |
+| Build app for harness | `npm run build` |
+| Migrate load schema | `$env:DATABASE_URL="postgresql://webhook:webhook_dev_password@localhost:5432/webhook?schema=webhook_load"; npm run migrate` |
+| Start load stack | `$env:DATABASE_URL="postgresql://webhook:webhook_dev_password@localhost:5432/webhook?schema=webhook_load"; $env:REDIS_URL="redis://localhost:6379/14"; $env:WORKER_CONCURRENCY="5"; node ../LoadTests/stack.mjs` |
+| Run k6 (from repo root) | `docker run --rm -v "${PWD}/LoadTests/k6:/scripts:ro" grafana/k6:2.4.0 run /scripts/ingestion.js -e BASE_URL=http://host.docker.internal:3000 -e CONTROL_URL=http://host.docker.internal:3100 -e API_KEY=<key> -e EVENT_TYPE=load.test -e RATE=100 -e DURATION=30s -e DRAIN_TIMEOUT_SECONDS=120` |
+| Run sustainable scenario | Same k6 command with `-e RATE=30` |
+| Stop stack cleanly | `POST http://127.0.0.1:3100/control/shutdown` or `Ctrl+C` |
+
+### Notes
+
+| Topic | Note |
+|------|------|
+| k6 invocation | Per D37 there is no npm script wrapping k6; the committed Docker command invokes `grafana/k6:2.4.0` directly |
+| Throughput denominator | k6 Counter rates average over the entire run including teardown, so the script records explicit `ingestion_throughput_events_per_second` and `delivery_throughput_events_per_second` gauges; the report uses those definitions |
+| Saturation behavior | At 100 events/s offered, ingestion succeeded for all 3,000 events with 0% errors but latency rose to p95 1.65 s / p99 1.73 s and delivery drain sustained 41.58 deliveries/s, leaving 42.406 s of drain after ingestion; at 30 events/s offered the system kept up in real time (drain 63 ms) |
+| VU preallocation | Defaults are `max(10, RATE * 2)` pre-allocated VUs and `max(50, RATE * 3)` max VUs; after raising them from the earlier draft, the 100/s run completed all 3,000 scheduled iterations with zero dropped iterations |
+| Receiver placement | The loopback receiver runs in the same harness Node process as the API and worker, and k6 runs in a container on the same host; report notes these shared-resource caveats and treats results as environment-specific, not an SLA |
+| Header validation only | The load receiver validates method, path, and webhook header shape/counts under load; cryptographic signature verification and tampering coverage remain the M3 test suites |
+| SSRF | No production bypass was added; the harness imports the production classifier and allows only its own exact loopback receiver address through the existing dependency-injection seam |
+| Load data | The load schema and Redis index are separate from the development stack; the harness leaves its provisioned load user/events/deliveries in the load schema for inspection |
+| Cleanup after verification | Shut down the harness via the control endpoint; PostgreSQL and Redis Compose services remain running for later milestones |
+| Next task | M6.3 — Deploy. |
