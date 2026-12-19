@@ -366,7 +366,7 @@ describe("unhandled errors and production safety", () => {
     const internalLogs = records.filter(
       (record) => record.msg === "Unhandled request error",
     );
-    expect(internalLogs).toHaveLength(3);
+    expect(internalLogs).toHaveLength(6);
     expect(capture.text()).toContain(marker);
   });
 

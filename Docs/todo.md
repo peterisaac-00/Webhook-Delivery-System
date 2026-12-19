@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M5 — Hardening (M5.1 complete); next: M5.2 — Error contract
+## Current milestone: M5 — Hardening (M5.2 complete); next: M5.3 — Graceful shutdown
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -31,6 +31,7 @@
 | M4 | M4.5 — Postman collection | ✅ Done | 2026-12-18 |
 | M4 | M4.6 — API tests | ✅ Done | 2026-12-18 |
 | M5 | M5.1 — Structured logging | ✅ Done | 2026-12-18 |
+| M5 | M5.2 — Error contract | ✅ Done | 2026-12-19 |
 
 ---
 
@@ -2208,3 +2209,81 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Historical TODO notes | Earlier milestone notes that mention M5.1 deferrals remain as historical records; the entries above record what this slice closed |
 | No schema change | No Prisma schema, migration, or database behavior changed; only logging/observability code and dependencies were added |
 | Next task | M5.2 — Error contract. |
+
+---
+
+## M5.2 — Error contract
+
+*Goal:* apply the D18 `{ error: { code, message, details? } }` shape and canonical status codes on every failure path, including body parsing and route matching, and never leak stack traces or internal details in production.
+
+*Done when:* Error responses match `decisions.md`.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Canonical error catalog | `ERROR_STATUS_BY_CODE` pins every D18 code to its documented status; `ErrorCode` makes non-canonical codes a compile error; `AppError` rejects a status/code mismatch at construction; shared `errorResponseBody` helper emits only `{ code, message, details? }` | `BackEnd/src/http/errors.ts` |
+| 2 | Shared JSON media-type guard | `requireJsonContentType` returns `415 unsupported_media_type` unless the request is `application/json`; mounted after authentication on every JSON-body route (`POST /events`, `POST /endpoints`, `PATCH /endpoints/:id`, `POST /api-keys`) so auth still wins and validate-before-work ordering is preserved | `BackEnd/src/http/content-type.ts`, `BackEnd/src/http/router.ts`, `BackEnd/src/http/events.ts` |
+| 3 | Parser and URL fault mapping | Body-parser errors map to canonical `413 payload_too_large`, `415 unsupported_media_type`, and `400 validation_error`; Express malformed percent-encoding `URIError` maps to `400 validation_error` ("Request path is not valid") instead of `500` | `BackEnd/src/http/errors.ts` |
+| 4 | Production leak guard | Unknown errors always return `500 internal_error` with the generic message, no stack/message/name; `AppError` 5xx and unknown failures log redacted errors structured; `headersSent` failures log and destroy the response instead of delegating to Express's default handler; `fallbackErrorHandler` preserves the D18 `500` shape if the main handler itself throws | `BackEnd/src/http/errors.ts`, `BackEnd/src/http/app.ts` |
+| 5 | Error contract test suite | Canonical status/code matrix, catalog and `AppError` invariant, media-type guard on all body routes with auth precedence, charset/JSON parse failures, malformed path encoding, unknown route/method, production/development internal-error leak checks, log redaction, and fallback-handler behavior | `BackEnd/tests/http/error-contract.test.ts` |
+| 6 | Existing contract alignment | Updated the M4.6 auth pass-through matrix where body routes with no `Content-Type` now return `415` (previously `400` on endpoint/API-key create and PATCH) | `BackEnd/tests/http/api-contract.test.ts` |
+| 7 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Error-contract details
+
+| Item | Behavior |
+|------|----------|
+| Response shape | Always `{ "error": { "code": <canonical code>, "message": <non-empty string>, "details"?: <plain object> } }`; no top-level fields other than `error` and no `stack` property |
+| Success unchanged | 2xx response bodies, statuses, representations, and pagination remain as documented in D34 |
+| Canonical status pairs | `validation_error` 400, `ssrf_blocked` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `payload_too_large` 413, `unsupported_media_type` 415, `internal_error` 500 |
+| `AppError` invariant | Constructing `AppError` with a status that differs from the canonical code's status throws an internal mapping error before any response is shaped |
+| Media types | Any JSON-body route returns `415 unsupported_media_type` for non-JSON media types or a missing `Content-Type`; check runs after credentials so missing/bad credentials still return `401`/`403` |
+| Parser mapping | Malformed JSON → `400 validation_error` ("Request body is not valid JSON"); body over 1 MiB → `413 payload_too_large`; unsupported charset/encoding → `415 unsupported_media_type` |
+| Zod mapping | `400 validation_error` ("Request validation failed") with `details.issues` containing `path`, `message`, and `code` |
+| Malformed URL encoding | Path parameter decode failure → `400 validation_error` ("Request path is not valid"), never an internal `500` |
+| SSRF mapping | Blocked URL at create/update → `400 ssrf_blocked` ("Endpoint URL is not allowed") with `details.category`, no resolved IP leaked |
+| Internal errors | Every other thrown value (including non-Error values) → `500 internal_error` ("Internal server error"); internal message, error name, stack, and secret values never appear in the response |
+| Production safety | Behavior is identical in production/development/test environments; no Express default error handler is allowed to render stacks, and the terminal fallback handler still emits the D18 `500` shape |
+| Logging | 5xx failures are logged through Pino with the redacted error; 4xx responses are covered by request completion logs; payloads and credentials never enter error responses |
+| Error details | `details` appears only when supplied; validation/SSRF errors use a plain object; 401/403/404/409/413/415/500 responses omit it unless a handler supplies one |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Canonical catalog and invariant | Focused suite asserts the exact D18 code/status map and rejects mismatched `AppError` construction | ✅ Passed |
+| Full status/code shape matrix | Exercised 400 validation, 400 ssrf_blocked, 401, 403, 404, 409, 413, 415, and 500 and asserted JSON content type, `X-Request-Id`, exact envelope keys, and no stack trace | ✅ All passed |
+| Media-type guard | Tested `text/plain`, form-urlencoded, and missing `Content-Type` across all four JSON-body routes; verified no rows changed and auth still wins | ✅ All returned `415`; unauthenticated request stayed `401` |
+| Parser faults | Unsupported charset returned `415`; malformed JSON returned `400 validation_error`; oversized body returned `413 payload_too_large` | ✅ Passed |
+| Malformed path encoding | Requested `/decode/%E0%A4%A` through a route parameter | ✅ `400 validation_error` "Request path is not valid" |
+| Unknown route/method | Requested unknown path and unsupported method | ✅ Both `404 not_found` in D18 shape |
+| Stack-trace safety | Threw sentinel Error and non-Error string under `NODE_ENV=production`, `development`, and `test`; checked response bodies and logs; simulated main-handler failure via hostile proxy object to hit fallback handler | ✅ Generic `500` only; sentinel present only in logs; fallback emitted D18 shape |
+| Log redaction on 500 | Threw an error containing a user API key and signing secret; captured Pino output | ✅ Response generic; log contained `[REDACTED]` and neither credential |
+| New suite | `npx vitest run tests/http/error-contract.test.ts` | ✅ 1 file, 11 tests passed |
+| API contract regression | `npx vitest run tests/http/app.test.ts tests/http/events.test.ts tests/http/endpoints.test.ts tests/http/api-keys.test.ts tests/http/api-contract.test.ts` | ✅ 5 files, 140 tests passed |
+| Full test suite | `npm test` (`vitest run`) | ✅ 39 files, 523 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d --wait` |
+| Run the error-contract suite | `npx vitest run tests/http/error-contract.test.ts` |
+| Run HTTP regression suites | `npx vitest run tests/http/app.test.ts tests/http/events.test.ts tests/http/endpoints.test.ts tests/http/api-keys.test.ts tests/http/api-contract.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+
+### Notes
+
+| Topic | Note |
+|------|------|
+| No schema or dependency change | Only HTTP error/validation code and tests changed; Prisma schema, migrations, package.json, and lockfile are untouched |
+| Shared guard ordering | `requireJsonContentType` is route-level and mounted after the router's auth middleware, so missing/bad credentials still produce `401`/`403` before any media-type or body validation |
+| M4.6 contract update | The auth pass-through matrix now expects `415` for body routes sent without `Content-Type` (`POST /endpoints`, `PATCH /endpoints/:id`, `POST /api-keys`), matching ingestion's existing `415` behavior under D29 |
+| Header-sent failures | When headers are already sent, a JSON error body cannot replace the response; the handler logs the redacted error and destroys the connection rather than invoking Express's default final handler |
+| Fallback handler | Mounted after the main error handler as a final guard; it logs and returns the canonical `500` shape if response shaping itself fails |
+| Malformed `details` | Body-parser and auth/404/conflict/size/media-type errors keep `details` omitted (D18 marks it optional); validation and SSRF errors carry a plain `details` object |
+| Raw payload mapping | `raw_payload` extraction failures continue to surface as `400 validation_error` ("Request body could not be read") through the existing handler; no response text or payload is echoed |
+| Next task | M5.3 — Graceful shutdown. |
