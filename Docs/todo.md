@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M5 — Hardening (M5.4 complete); next: M5.5 — Hardening tests
+## Current milestone: M5 — Hardening (complete); next: M6.1 — Complete the test suite
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -34,6 +34,7 @@
 | M5 | M5.2 — Error contract | ✅ Done | 2026-12-19 |
 | M5 | M5.3 — Graceful shutdown | ✅ Done | 2026-12-19 |
 | M5 | M5.4 — Dependency failures | ✅ Done | 2026-12-19 |
+| M5 | M5.5 — Hardening tests | ✅ Done | 2026-12-19 |
 
 ---
 
@@ -2441,3 +2442,80 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Pool behavior | Prisma and ioredis re-establish connections automatically after the proxy returns; the tests prove API, worker, and sweeper resume in the same process without restart |
 | No schema or dependency change | Only Redis/queue readiness code, outage test support, tests, and docs changed; Prisma schema, migrations, `package.json`, and lockfile are untouched |
 | Next task | M5.5 — Hardening tests. |
+
+---
+
+## M5.5 — Hardening tests
+
+*Goal:* Prove M5's operational hardening end to end: shutdown drains active work and preserves retry state, errors use the D18 contract without leaking internals, logs stay structured and redacted, and PostgreSQL/Redis outages fail safely and recover through the sweeper.
+
+*Done when:* Tests pass.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Failure-tolerant cleanup tests | `runShutdownSteps` runs every sequential cleanup step even after a failure and rethrows the first error; `runShutdownStepsConcurrently` starts all drains together, waits for every one to settle, and only then rethrows | `BackEnd/tests/hardening/hardening-scenarios.test.ts` |
+| 2 | Shutdown retry-state test | A real worker holds an in-flight delivery, `close()` waits for it, the receiver returns `503`, attempt 1 and delayed retry are committed, the job survives in Redis, and a restarted worker completes attempt 2 with contiguous numbering | `BackEnd/tests/hardening/hardening-scenarios.test.ts` |
+| 3 | Parser-fault error mapping and redaction | Malformed JSON returns exact D18 `400 validation_error` and oversized JSON returns `413 payload_too_large`; request IDs match redacted Pino completion logs; no credential, payload, or stack leaks into responses or logs | `BackEnd/tests/hardening/hardening-scenarios.test.ts` |
+| 4 | Thrown-error mapping and redaction | A route error carrying credentials and payload/response fields in its message and own properties returns generic `500 internal_error`; the structured error log recursively redacts every sensitive field and string | `BackEnd/tests/hardening/hardening-scenarios.test.ts` |
+| 5 | PostgreSQL outage in the full runtime | The all-in-one runtime behind a TCP outage proxy returns D18 `500`s whose request IDs match `Unhandled request error`/`request errored` logs, leaves the delivery pending with no attempt or receiver call, logs redacted sweep failures, and recovers in the same process after restore | `BackEnd/tests/hardening/hardening-scenarios.test.ts` |
+| 6 | Redis outage in the full runtime | The all-in-one runtime behind a TCP outage proxy accepts ingestion with `202`, logs a warning with request/event/delivery/job IDs, leaves the delivery pending with no attempts or receiver call, logs structured Redis/queue/worker and sweeper failures, and recovers through the sweeper after restore | `BackEnd/tests/hardening/hardening-scenarios.test.ts` |
+| 7 | Log redaction audit across hardening flows | Every captured line is valid Pino JSON, auth/bootstrap headers serialize as `[REDACTED]`, and the combined shutdown, parser, internal-error, and outage logs contain no API keys, bootstrap key, signing secret, database password, payload, or response body | `BackEnd/tests/hardening/hardening-scenarios.test.ts` |
+| 8 | Milestone record | Deliverables, contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Hardening-test contract
+
+| Item | Behavior |
+|------|----------|
+| Cleanup ordering | Sequential cleanup attempts every step and rethrows the first failure; concurrent cleanup starts every drain before awaiting all settlements |
+| Shutdown drain | Non-forced worker `close()` waits for the active job to finish its request and result transaction before closing |
+| Retry preservation | A retry scheduled during shutdown keeps `status = retrying`, `attempt_count = 1`, `next_attempt_at`, and its BullMQ job; a restarted worker completes attempt 2 with attempt numbers `1, 2` |
+| Parser errors | Malformed JSON is `400 validation_error` (`Request body is not valid JSON`); over-1-MiB JSON is `413 payload_too_large`; both are exact D18 envelopes with `X-Request-Id` and no `details` or stack |
+| Internal errors | Unknown errors always return `500 internal_error` (`Internal server error`) with no internal message or stack; every environment behaves identically |
+| Log format | Every captured line parses as Pino JSON; request completion/error lines share the response `X-Request-Id` |
+| Redaction scope | `Authorization` and `X-Bootstrap-Key` headers, credential-shaped strings, sensitive field names (including attached error fields and nested objects), payloads, and response bodies never appear in logs or error responses |
+| PostgreSQL outage | API throws are mapped to D18 `500`s; worker claim failure sends no HTTP request and writes no attempt; sweeper failure is logged and retried; after restore the sweeper re-enqueues and the same runtime delivers successfully |
+| Redis outage | Ingestion commits the event and delivery and still returns `202 { event_id, delivery_count }`; enqueue warning carries request/event/delivery/job IDs plus the error; sweeper failure is logged; after restore the sweeper recovers the pending delivery in the same runtime |
+| Real dependencies | Outages use the TCP loopback proxy in front of Compose PostgreSQL and Redis (D22); no database or queue is mocked |
+| No production change | This slice adds tests only; production code, Prisma schema, migrations, `package.json`, and lockfile are unchanged |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Sequential cleanup tolerance | Ran two failing steps plus succeeding steps through `runShutdownSteps` | ✅ Every step ran in order; first error was rethrown |
+| Concurrent cleanup tolerance | Ran three drains where one failed immediately and another waited on a gate | ✅ All started; promise stayed pending until the gated drain finished, then rethrew the first failure |
+| Retry state survives shutdown | Held the first attempt's receiver, called `worker.close()`, released with `503`, then restarted a worker | ✅ Close waited; delivery stayed `retrying` with attempt 1 and a live delayed job; attempt 2 succeeded with `attempt_count = 2` and contiguous attempt numbers |
+| Shutdown logs traceable and redacted | Inspected `Delivery retry scheduled` and `Delivery succeeded` records and full capture | ✅ Retry/attempt/delivery/job IDs matched; signing secret, payload, and response markers were absent |
+| Malformed and oversized bodies | Sent invalid JSON containing credentials/payload and a >1 MiB JSON body to event ingestion | ✅ `400 validation_error` and `413 payload_too_large` D18 bodies; auth headers were `[REDACTED]` in completion logs; no secret, payload, or stack leaked |
+| Internal error field redaction | Threw an Error with credentials in its message plus sensitive own/nested properties over HTTP | ✅ Generic `500 internal_error` response; error log had `[REDACTED]` for every sensitive field and string; no marker leaked |
+| PostgreSQL outage plus recovery | Ran full `PROCESS_ROLE=all` runtime behind TCP proxy; failed API read/write, enqueued worker job, ran fast sweeper; restored proxy | ✅ Exact D18 `500` bodies with matching request IDs in logs; delivery remained `pending` with 0 attempts and no receiver calls; sweeper errors logged with `sweep_id`; after restore API returned `200` with one event and worker succeeded on attempt 1 |
+| Redis outage plus recovery | Ran full `PROCESS_ROLE=all` runtime behind TCP proxy; ingested event during outage; restored proxy | ✅ `202` with `delivery_count = 1` and queue-failure warning; pending delivery had 0 attempts and no receiver call; structured Redis/queue/worker and sweep failure logs present; after restore sweeper recovered and worker succeeded on attempt 1 |
+| Outage log redaction | Audited all captured lines and output for both outages | ✅ All JSON; no user API key, bootstrap key, signing secret, database password, payload, or response body appeared; auth headers logged as `[REDACTED]` |
+| Focused hardening suite | `npx vitest run tests/hardening/hardening-scenarios.test.ts` | ✅ 1 file, 7 tests passed |
+| Full test suite | `npm test` (`vitest run`) | ✅ 42 files, 542 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d --wait` |
+| Run the hardening suite | `npx vitest run tests/hardening/hardening-scenarios.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| Confirm no production change | `git diff --stat -- src prisma package.json package-lock.json` |
+
+### Notes
+
+| Topic | Note |
+|------|------|
+| Test-only slice | No production code, Prisma schema, migration, or dependency changed; the suite locks the behavior delivered by M5.1–M5.4 |
+| Real outage simulation | PostgreSQL and Redis outages use `tests/support/tcp-proxy.ts` against the Compose services, so connection pools, BullMQ reconnects, and Prisma failures are real |
+| Retry timing | The retry test pins jitter to `0.5` (500 ms) and accepts either `delayed` or `waiting` after shutdown; the second worker waits for the delayed retry naturally, so the suite needs no database time travel |
+| Full-runtime recovery | Both outage tests run `PROCESS_ROLE=all` through recovery without restarting the process, complementing M5.4's separate API-only and worker-only outage tests |
+| Redaction auditing | Captures cover request completion logs, unhandled-error logs, worker/queue/sweeper errors, and retry success logs; assertions check both absence of raw values and presence of `[REDACTED]` |
+| Payload and response safety | Payload and response-body markers are absent from every log and error response, proving D19's default non-logging of bodies |
+| No startup change | Fail-fast startup for unreachable PostgreSQL and Redis remains covered by `tests/server/dependency-failures.test.ts`; M5.5 adds the cross-cutting runtime/outage and interaction coverage |
+| Next task | M6.1 — Complete the test suite. |
