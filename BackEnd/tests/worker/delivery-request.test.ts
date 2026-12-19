@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+  DELIVERY_REQUEST_TIMEOUT_MS,
   sendDeliveryRequest,
   RESPONSE_BODY_MAX_BYTES,
   type SendDeliveryRequestInput,
@@ -22,6 +23,10 @@ function send(input: SendDeliveryRequestInput) {
 }
 
 describe("sendDeliveryRequest", () => {
+  it("uses the documented 10-second default timeout", () => {
+    expect(DELIVERY_REQUEST_TIMEOUT_MS).toBe(10_000);
+  });
+
   it("sends a POST with the event ID header and the exact raw payload", async () => {
     const received: {
       method?: string;

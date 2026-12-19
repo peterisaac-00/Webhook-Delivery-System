@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M5 — Hardening (complete); next: M6.1 — Complete the test suite
+## Current milestone: M6 — Validation and Delivery (in progress); M6.1 complete; next: M6.2 — k6 load test
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -35,6 +35,7 @@
 | M5 | M5.3 — Graceful shutdown | ✅ Done | 2026-12-19 |
 | M5 | M5.4 — Dependency failures | ✅ Done | 2026-12-19 |
 | M5 | M5.5 — Hardening tests | ✅ Done | 2026-12-19 |
+| M6 | M6.1 — Complete the test suite | ✅ Done | 2026-12-19 |
 
 ---
 
@@ -2519,3 +2520,73 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Payload and response safety | Payload and response-body markers are absent from every log and error response, proving D19's default non-logging of bodies |
 | No startup change | Fail-fast startup for unreachable PostgreSQL and Redis remains covered by `tests/server/dependency-failures.test.ts`; M5.5 adds the cross-cutting runtime/outage and interaction coverage |
 | Next task | M6.1 — Complete the test suite. |
+
+---
+
+## M6.1 — Complete the test suite
+
+*Goal:* Finish unit, integration, API, retry, failure, and security coverage from Details §11, close the remaining end-to-end gaps, and confirm one command runs every suite green.
+
+*Done when:* Every suite is green.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Retry lifecycle acceptance test | Drives a real event through the HTTP API and worker: five 503 attempts with the retry schedule end `failed`, the original delivery and its five attempts remain for audit, `POST /deliveries/:id/retry` creates a new delivery, and the sixth request succeeds with a valid signature | `BackEnd/tests/acceptance/acceptance-scenarios.test.ts` |
+| 2 | Multi-endpoint fan-out acceptance test | One event delivers only to the owner's active endpoints whose `event_types` match; inactive, non-matching, soft-deleted, and other-owner endpoints receive nothing; each matching endpoint receives the exact raw payload signed with its own secret | `BackEnd/tests/acceptance/acceptance-scenarios.test.ts` |
+| 3 | Secret rotation acceptance test | A delivery before rotation verifies with the original secret; `POST /endpoints/:id/rotate-secret` returns a new secret once; the next delivery verifies only with the rotated secret and rejects the old one | `BackEnd/tests/acceptance/acceptance-scenarios.test.ts` |
+| 4 | Default timeout pin | Explicitly asserts the documented 10-second delivery request timeout constant, complementing the existing timeout behavior tests that override it to stay fast | `BackEnd/tests/worker/delivery-request.test.ts` |
+| 5 | Integration test cleanup | Removes leftover debug `console.log` lines and worker event listeners from the manual-retry integration test | `BackEnd/tests/integration/manual-retry.test.ts` |
+| 6 | One all-tests command | Confirm `npm test` (`vitest run`) runs every suite under `tests/**/*.test.ts` from `BackEnd/`; no new script, dependency, or D37 change is needed | `BackEnd/package.json`, `BackEnd/vitest.config.ts` |
+| 7 | Milestone record | Deliverables, coverage contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Test-suite contract
+
+| Item | Behavior |
+|------|----------|
+| One command | `npm test` from `BackEnd/` runs every `tests/**/*.test.ts` file serially through Vitest after global setup recreates the `webhook_test` schema and applies all migrations |
+| Real dependencies | Integration and acceptance suites use Compose PostgreSQL and Redis (D22); no database, queue, or HTTP client is mocked. `npm test` starts no separate app process (D37) |
+| Retry lifecycle | Automatic retries use real BullMQ delayed jobs; attempts are numbered `1..5` with `503`/`retryable`, the delivery ends `failed` with `attempt_count = 5`, manual retry returns a new `201` delivery ID, and the new delivery succeeds on attempt 1 while the original stays unchanged |
+| Fan-out cardinality | `POST /events` commits one pending delivery per active, non-deleted endpoint owned by the caller whose `event_types` contains the event type; the response `delivery_count` matches the committed deliveries and ignored endpoints receive no request |
+| Per-endpoint signatures | Every delivery carries the persistent event ID, a fresh timestamp, and HMAC-SHA256 over `<timestamp>.<rawPayload>` using that endpoint's complete `whsec_` secret; another endpoint's secret fails with `signature_mismatch` |
+| Rotation effect | Rotation immediately replaces the stored secret; deliveries queued after rotation use the new secret, the prior request still verifies with the old secret, and endpoint read routes omit the new secret |
+| 10-second timeout | `DELIVERY_REQUEST_TIMEOUT_MS` is pinned at `10_000` ms; existing suites cover timeout classification, retry to `failed`, and worker timeout recording |
+| Coverage matrix | Unit suites cover auth, CLI, config, schema, signatures, secrets, event parsing, logging, provisioning, classification, and retry policy; integration covers full path, acceptance flows, manual retry, hardening, and dependency outages; API suites sweep all 16 documented routes; retry/failure suites cover backoff, retry classes, network errors, timeouts, unavailable targets, 4xx/5xx/3xx, claims, and response caps; security suites cover SSRF ranges/DNS/pinning/redirects, tampered/replayed signatures, secret handling, and redaction. k6 load testing remains M6.2 |
+| No production change | Tests and docs only; production code, Prisma schema, migrations, `package.json`, and lockfile are unchanged |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Automatic retries to failed, then manual retry success | Ran acceptance scenario with the receiver returning `503` five times and then `200`; verified attempts `1..5`, failed state, manual retry `201`, retry success on attempt 1, original audit rows, and exact payload/signature on all six requests | ✅ Passed |
+| Multi-endpoint fan-out filtering and signatures | Created two matching endpoints plus inactive, non-matching, soft-deleted, and other-owner endpoints; ingested one event | ✅ `delivery_count = 2`; only matching endpoints received one request each with exact raw payload and their own valid signature; the other secret failed verification |
+| Secret rotation affects next delivery | Created endpoint, delivered event 1, rotated secret, delivered event 2 | ✅ Event 1 verified with original secret; rotated secret returned once and omitted from GET; event 2 verified only with rotated secret, old secret rejected as `signature_mismatch` |
+| 10-second timeout requirement | Asserted `DELIVERY_REQUEST_TIMEOUT_MS === 10_000` and ran existing timeout behavior tests | ✅ Passed |
+| Focused new/changed suites | `npx vitest run tests/acceptance/acceptance-scenarios.test.ts tests/integration/manual-retry.test.ts tests/worker/delivery-request.test.ts` | ✅ 3 files, 15 tests passed |
+| Full test suite via one command | `npm test` (`vitest run`) from `BackEnd/` | ✅ 43 files, 546 tests passed (175.89s) |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+| No production change | `git diff --stat -- BackEnd/src BackEnd/prisma BackEnd/package.json BackEnd/package-lock.json` | ✅ Empty; only tests and docs changed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d --wait` |
+| Run the new/changed focused suites | `npx vitest run tests/acceptance/acceptance-scenarios.test.ts tests/integration/manual-retry.test.ts tests/worker/delivery-request.test.ts` |
+| Run every suite with one command | `npm test` |
+| Build | `npm run build` |
+| Confirm no production change | `git diff --stat -- src prisma package.json package-lock.json` |
+
+### Notes
+
+| Topic | Note |
+|------|------|
+| One command | `npm test` already maps to `vitest run` per D37 and Vitest includes every `tests/**/*.test.ts` file. No `test:all` script or dependency was added, so D37 and the lockfile stay untouched |
+| Coverage audit | Details §11 categories map to existing suites plus the new acceptance flows: unit (`auth`, `cli`, `config`, `db`, `deliveries`, `endpoints`, `events`, `logging`, `provisioning`, `worker` helpers), integration (`full-path`, `manual-retry`, `acceptance`, `hardening`, `server/dependency-failures`), API (`http/api-contract`, `app`, `auth`, `endpoints`, `events`, `deliveries`, `api-keys`, `error-contract`), retry/failure (`worker/retry-policy`, `classification`, `delivery-request`, `delivery-processor`, `delivery-worker`, `failure-scenarios`, `delivery-sweeper`), and security (`security/ssrf`, `security-scenarios`, `secret-handling`, `redaction`). k6 load testing is explicitly M6.2 |
+| Retry timing seam | The acceptance test wires `startServer` and `startDeliveryWorker` directly and injects `retryRandom: () => 0` into the real worker, keeping the full automatic retry cycle fast without adding a production seam or changing runtime behavior. BullMQ still delays and executes the real five-attempt job sequence |
+| Two retry tests | The existing `tests/integration/manual-retry.test.ts` keeps its seeded-failure API/ownership check; the new acceptance test complements it by producing the failed delivery through real attempts 1–5 before calling the manual retry route |
+| Fan-out cleanup | Ignored endpoints point at distinct paths on the live loopback receivers, so any accidental extra delivery is observable rather than silent; the test asserts both exact request counts and the committed delivery endpoint set |
+| Rotation semantics | No dual-secret support was added; the acceptance test locks the documented v1 behavior that rotation immediately replaces the old secret for subsequent deliveries |
+| Test-only slice | Production code, Prisma schema, migrations, dependencies, and scripts are unchanged; the suite only adds acceptance coverage, pins the documented timeout, and removes debug output |
+| Next task | M6.2 — k6 load test. |

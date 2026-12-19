@@ -82,10 +82,8 @@ describe("manual retry", () => {
   it("retries a failed delivery to success while the original stays for audit", async () => {
     const received: { eventId?: string; body?: string } = {};
     const receiver = await startHttpReceiver(async (request, response) => {
-      console.log("receiver hit", request.url);
       received.eventId = String(request.headers["x-webhook-event-id"] ?? "");
       received.body = await readRequestBody(request);
-      console.log("receiver body read");
       response.writeHead(200, { "Content-Type": "text/plain" });
       response.end("ok");
     });
@@ -101,15 +99,6 @@ describe("manual retry", () => {
       }
 
       const server = runtime.server;
-      runtime.worker.worker.on("active", (job) =>
-        console.log("worker active", job?.id),
-      );
-      runtime.worker.worker.on("completed", (job) =>
-        console.log("worker completed", job?.id),
-      );
-      runtime.worker.worker.on("failed", (job, error) =>
-        console.log("worker failed", job?.id, error.message),
-      );
       const provisioned = await provisionUserWithApiKey(server.prisma, {
         email: `manual-retry-${randomUUID()}@example.com`,
       });
@@ -176,10 +165,6 @@ describe("manual retry", () => {
         retryBody.delivery_id,
       );
       expect(queuedJob).toBeDefined();
-      console.log(
-        "retry job state:",
-        await server.deliveryQueue.queue.getJobState(retryBody.delivery_id),
-      );
 
       await expect(
         waitForDelivery(

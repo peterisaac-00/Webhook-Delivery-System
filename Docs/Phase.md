@@ -126,7 +126,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
-| M6.1 | Complete the test suite | Finish unit, integration, API, retry, failure, and security coverage; add one command to run it all. | Every suite is green. |
+| ✅ M6.1 | Complete the test suite | Finish unit, integration, API, retry, failure, and security coverage; add one command to run it all. | Every suite is green. |
 | M6.2 | k6 load test | Cover ingestion and queue drain; record throughput, p95/p99 latency, and error rate. v1 defines no numeric k6 thresholds and no numeric pass/fail gate. | Report is committed with environment details. |
 | M6.3 | Deploy | Choose the Docker-friendly host in M6 and document it; run API, worker, PostgreSQL, and Redis; apply migrations and secrets. | Public URL works end-to-end. |
 | M6.4 | README | Include architecture diagram, trade-offs (at-least-once, HMAC, backoff, sweeper vs outbox), runbook, load metrics, and demo link. | A reviewer can understand and run the project. |
