@@ -10,6 +10,8 @@ import { defaultLogger } from "../logging/logger.js";
  */
 export const DELIVERY_QUEUE_NAME = "webhook-deliveries";
 export const DELIVERY_JOB_NAME = "deliver";
+/** Bounds the startup readiness wait so a broken Redis cannot hang boot. */
+export const DELIVERY_QUEUE_READY_TIMEOUT_MS = 5_000;
 
 export interface DeliveryJobData {
   deliveryId: string;
@@ -50,9 +52,32 @@ export class DeliveryQueue implements DeliveryEnqueuer {
     );
   }
 
-  /** Fails startup early when Redis cannot serve the queue. */
-  async waitUntilReady(): Promise<void> {
-    await this.queue.waitUntilReady();
+  /**
+   * Fails startup early when Redis cannot serve the queue. BullMQ reconnects
+   * indefinitely by design, so bound the readiness wait instead of hanging.
+   */
+  async waitUntilReady(
+    timeoutMs = DELIVERY_QUEUE_READY_TIMEOUT_MS,
+  ): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+
+    try {
+      await Promise.race([
+        this.queue.waitUntilReady(),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              new Error(`Delivery queue did not become ready within ${timeoutMs}ms`),
+            );
+          }, timeoutMs);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   /** Test helper: removes every job so each test starts from a clean queue. */

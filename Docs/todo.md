@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M5 — Hardening (M5.3 complete); next: M5.4 — Dependency failures
+## Current milestone: M5 — Hardening (M5.4 complete); next: M5.5 — Hardening tests
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -33,6 +33,7 @@
 | M5 | M5.1 — Structured logging | ✅ Done | 2026-12-18 |
 | M5 | M5.2 — Error contract | ✅ Done | 2026-12-19 |
 | M5 | M5.3 — Graceful shutdown | ✅ Done | 2026-12-19 |
+| M5 | M5.4 — Dependency failures | ✅ Done | 2026-12-19 |
 
 ---
 
@@ -2367,3 +2368,76 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | HTTP keep-alive | `server.closeIdleConnections()` runs immediately after `server.close()` so idle keep-alive sockets from clients like `fetch` do not hold shutdown open |
 | No forced-exit timer | Shutdown waits for active work; a second signal is ignored and logged. Operators that need a hard kill can send a platform force-kill outside the application |
 | Next task | M5.4 — Dependency failures. |
+
+---
+
+## M5.4 — Dependency failures
+
+*Goal:* Define and test behavior for PostgreSQL and Redis outages; rely on fail-fast startup and the sweeper for recovery.
+
+*Done when:* Failure behavior is documented and tested.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Worker Redis fail-fast startup | `startWorkerOnly` now performs the same explicit `connect()` + `ping()` readiness check as the API, using the shared `checkRedisConnection`/`closeRedisClient` helpers, before waiting on BullMQ; previously an unreachable Redis hung in BullMQ's reconnect loop | `BackEnd/src/redis/client.ts`, `BackEnd/src/runtime.ts` |
+| 2 | Bounded queue readiness | `DeliveryQueue.waitUntilReady()` races BullMQ readiness against a 5-second timeout so a stalled Redis handshake cannot block startup forever | `BackEnd/src/queue/delivery-queue.ts` |
+| 3 | Outage proxy test support | Raw loopback TCP pass-through that drops every active socket and stops listening to simulate a dependency outage, then rebinds the same port without stopping the shared Compose services | `BackEnd/tests/support/tcp-proxy.ts` |
+| 4 | Dependency failure tests | Startup fail-fast for PostgreSQL and Redis in API and worker roles; API PostgreSQL outage and recovery; worker PostgreSQL outage with no HTTP send or attempt and sweeper recovery; Redis outage at ingestion with 202 + sweeper recovery; manual retry during Redis outage + sweeper recovery | `BackEnd/tests/server/dependency-failures.test.ts` |
+| 5 | Milestone record | Dependency-failure contract, evidence, commands, and notes for this slice | `Docs/todo.md`, `Docs/Phase.md` |
+
+### Dependency-failure contract
+
+| Item | Behavior |
+|------|----------|
+| Startup: PostgreSQL unreachable | API, worker, and all-in-one startup reject before listening or consuming jobs. `main.ts` logs `Startup failed` with the redacted error and sets exit code `1`; startup cleanup closes queue/Redis/Prisma resources |
+| Startup: Redis unreachable | API, worker, and all-in-one startup reject quickly. API pings its ioredis client; worker pings Redis via `checkRedisConnection` before `DeliveryQueue.waitUntilReady()`, which is additionally bounded to 5 seconds |
+| API during PostgreSQL outage | Database-backed routes fail with the D18 `500 internal_error` response (`Internal server error`); no stack traces, connection details, or partial writes appear. The process stays alive and requests succeed again when PostgreSQL returns without a restart |
+| Worker during PostgreSQL outage | The D15 claim fails before any HTTP request, so the receiver is not called. BullMQ marks the job failed and removes it (`removeOnFail`), while the delivery row stays `pending`/`retrying` with `attempt_count` unchanged and no attempt row; the failure is logged as `Delivery job failed` with job/delivery IDs |
+| Sweeper during either outage | Failed sweep passes reject, log `Delivery sweep failed` with `sweep_id` and a redacted error, and never crash the process. The next pass retries; once the dependency is back, stale `pending`/`retrying` deliveries are re-enqueued with the same deterministic `jobId` and any remaining `next_attempt_at` delay |
+| API during Redis outage | Ingestion commits the event and delivery rows in PostgreSQL first and still returns `202` with `{ event_id, delivery_count }`; the enqueue failure logs the warning `Delivery enqueue failed; sweeper will recover` with request/event/delivery/job IDs and a redacted error. Manual retry commits the new pending delivery and returns `201` with `{ delivery_id }`, logging `Manual retry enqueue failed; sweeper will recover` and the source delivery ID |
+| Worker/queue during Redis outage | ioredis, BullMQ Queue, and Worker error listeners log structured `error` JSON (`Redis client error`, `Queue error`, `Worker error`); the process stays alive and reconnects. New work is recovered from the database by the sweeper after Redis returns |
+| Source of truth | PostgreSQL rows remain authoritative and Redis remains the best-effort queue (D15). No transactional outbox or new retry policy was added; recovery uses the existing 60-second sweeper and at-least-once semantics |
+| Reconnect without restart | Prisma's pool, ioredis, and BullMQ reconnect automatically; tests restore the dependency and observe the same process resume delivering without a restart |
+| No new API or schema surface | No health-check routes, new error codes, schema changes, migrations, or configuration variables were added |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| API startup PostgreSQL fail-fast | Pointed `DATABASE_URL` at `127.0.0.1:1`; `startServer` rejected within the 5-second test bound | ✅ Passed |
+| API startup Redis fail-fast | Pointed `REDIS_URL` at `127.0.0.1:1`; `startServer` rejected within the 5-second test bound | ✅ Passed |
+| Worker startup PostgreSQL fail-fast | Pointed `DATABASE_URL` at `127.0.0.1:1`; `startRuntime` (worker role) rejected within the 5-second test bound | ✅ Passed |
+| Worker startup Redis fail-fast | Pointed `REDIS_URL` at `127.0.0.1:1`; `startRuntime` (worker role) rejected within the 5-second test bound instead of hanging | ✅ Passed |
+| API PostgreSQL outage | Through a TCP outage proxy, `GET /api/v1/events` returned `500 internal_error` in the D18 shape, `POST /api/v1/events` returned the same and committed no event, and after restoring the proxy the same server returned `200` with `total: 0` | ✅ Passed |
+| Worker PostgreSQL outage | With PostgreSQL unreachable, an enqueued delivery failed before any HTTP send: receiver saw 0 requests, delivery stayed `pending`/`attempt_count 0`, 0 attempts existed, `Delivery job failed` and `Delivery sweep failed` were logged, and after restoring PostgreSQL the sweeper re-enqueued it and the worker succeeded on attempt 1 | ✅ Passed |
+| Ingestion during Redis outage | With Redis unreachable through the proxy, ingestion returned `202` with `delivery_count 1`, the event and pending delivery committed, the warning carried request/event/delivery/job IDs, 0 attempts existed, and after restoring Redis the sweeper re-enqueued the stale delivery and the worker succeeded on attempt 1 | ✅ Passed |
+| Manual retry during Redis outage | With Redis unreachable, `POST /api/v1/deliveries/:id/retry` returned `201` for the new delivery, the original stayed `failed`, the new delivery was `pending`/`attempt_count 0`, the warning carried the source delivery ID, and after restoring Redis one sweep pass enqueued its waiting job | ✅ Passed |
+| Structured outage logs | Captured Pino JSON during Redis outage contains structured `redis`, `delivery_queue`, and `delivery_worker` records; sweeper failures carry `sweep_id`; no unhandled rejections or process crashes occurred | ✅ Passed |
+| Focused suite | `npx vitest run tests/server/dependency-failures.test.ts` | ✅ 1 file, 6 tests passed |
+| Full test suite | `npm test` (`vitest run`) | ✅ 41 files, 535 tests passed |
+| Type-check/build | `npm run build` (`prisma generate && tsc`) | ✅ Passed |
+
+### Commands
+
+| Step | Command (from `BackEnd/`) |
+|------|---------------------------|
+| Start dependencies | `docker compose -f ../Infra/docker-compose.yml up -d --wait` |
+| Run the dependency-failure suite | `npx vitest run tests/server/dependency-failures.test.ts` |
+| Run the full suite | `npm test` |
+| Build | `npm run build` |
+| Inspect startup failure logs | Point `DATABASE_URL` or `REDIS_URL` at an unreachable local port and run `npm run dev`; startup logs `Startup failed` as Pino JSON and exits with code 1 |
+
+### Notes
+
+| Topic | Note |
+|------|------|
+| Worker fail-fast fix | `startWorkerOnly` previously only awaited `deliveryQueue.waitUntilReady()`, which waits on BullMQ's indefinite reconnect loop when Redis is unreachable. It now pings Redis with the same bounded-retry client as the API and keeps a 5-second ceiling on queue readiness |
+| Outage simulation | Tests use a loopback TCP proxy in front of the real Compose PostgreSQL and Redis. `outage()` destroys active sockets and stops accepting connections; `restore()` rebinds the same port. Real database and Redis behavior is preserved with no service stop and no database mocking (D22) |
+| No outbound request without a claim | The worker claims the delivery before loading event/endpoint data and sending the HTTP request, so a PostgreSQL outage during claim produces no receiver traffic and no attempt row |
+| Failed jobs are recoverable | BullMQ's `removeOnFail: true` removes failed job records, but the committed delivery row remains the source of truth; the sweeper re-adds the same deterministic `jobId` with any remaining backoff delay |
+| Recovery timing seam | Tests use `startDeliverySweeper` with `intervalMs: 100` and `staleAfterMs: 0` and an explicit `runDeliverySweep` pass to observe recovery immediately; production defaults remain 60 seconds (D15) |
+| Pool behavior | Prisma and ioredis re-establish connections automatically after the proxy returns; the tests prove API, worker, and sweeper resume in the same process without restart |
+| No schema or dependency change | Only Redis/queue readiness code, outage test support, tests, and docs changed; Prisma schema, migrations, `package.json`, and lockfile are untouched |
+| Next task | M5.5 — Hardening tests. |

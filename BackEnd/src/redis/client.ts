@@ -27,3 +27,39 @@ export function createRedisClient(
 
   return redis;
 }
+
+/**
+ * Closes an ioredis client without masking a prior startup/shutdown failure.
+ * `quit()` is preferred while connected; a broken connection is forced closed.
+ */
+export async function closeRedisClient(redis: Redis): Promise<void> {
+  if (redis.status === "end") {
+    return;
+  }
+
+  try {
+    await redis.quit();
+  } catch {
+    redis.disconnect();
+  }
+}
+
+/**
+ * Startup readiness check for processes that do not own a long-lived ioredis
+ * client (the worker role). It mirrors the API's `connect()` + `ping()` check
+ * with `maxRetriesPerRequest: 1`, so an unreachable Redis rejects startup
+ * instead of waiting forever on BullMQ's reconnect loop.
+ */
+export async function checkRedisConnection(
+  redisUrl: string,
+  logger: Logger = defaultLogger,
+): Promise<void> {
+  const redis = createRedisClient(redisUrl, logger);
+
+  try {
+    await redis.connect();
+    await redis.ping();
+  } finally {
+    await closeRedisClient(redis);
+  }
+}

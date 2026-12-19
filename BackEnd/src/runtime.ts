@@ -8,6 +8,7 @@ import {
 } from "./lifecycle.js";
 import { defaultLogger } from "./logging/logger.js";
 import { createDeliveryQueue } from "./queue/delivery-queue.js";
+import { checkRedisConnection } from "./redis/client.js";
 import { startServer, type RunningServer } from "./server.js";
 import type { SsrfOptions } from "./security/ssrf.js";
 import { startDeliverySweeper } from "./worker/delivery-sweeper.js";
@@ -44,8 +45,11 @@ async function startWorkerOnly(
 
   try {
     // Fail fast when PostgreSQL is unreachable, matching the API's startup
-    // contract. The worker's Redis readiness is checked by BullMQ below.
+    // contract.
     await prisma.$queryRaw`SELECT 1`;
+    // BullMQ's Queue waits on its own reconnect loop indefinitely, so ping
+    // Redis explicitly before relying on waitUntilReady (M5.4 fail-fast).
+    await checkRedisConnection(config.redisUrl, logger);
     await deliveryQueue.waitUntilReady();
 
     const worker = await startDeliveryWorker({

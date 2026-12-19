@@ -14,7 +14,10 @@ import {
   createDeliveryQueue,
   type DeliveryQueue,
 } from "./queue/delivery-queue.js";
-import { createRedisClient } from "./redis/client.js";
+import {
+  closeRedisClient,
+  createRedisClient,
+} from "./redis/client.js";
 import type { SsrfOptions } from "./security/ssrf.js";
 
 export interface StartServerOptions {
@@ -86,18 +89,6 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
-async function closeRedis(redis: Redis): Promise<void> {
-  if (redis.status === "end") {
-    return;
-  }
-
-  try {
-    await redis.quit();
-  } catch {
-    redis.disconnect();
-  }
-}
-
 function boundPort(server: Server): number {
   const address = server.address();
 
@@ -162,7 +153,7 @@ export async function startServer(
         closing ??= runShutdownSteps([
           stopHttp,
           () => deliveryQueue.close(),
-          () => closeRedis(redis),
+          () => closeRedisClient(redis),
           () => prisma.$disconnect(),
         ]);
         return closing;
@@ -171,7 +162,7 @@ export async function startServer(
   } catch (error) {
     await runShutdownSteps([
       () => deliveryQueue.close(),
-      () => closeRedis(redis),
+      () => closeRedisClient(redis),
       () => prisma.$disconnect(),
     ]).catch(() => undefined);
     throw error;
