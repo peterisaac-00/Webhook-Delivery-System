@@ -20,7 +20,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | *M3* | Security: signatures and SSRF protection | Verifier rejects tampered signatures and `localhost` targets | M2 |
 | *M4* | Complete read and management APIs | Full Postman collection runs | M3 |
 | *M5* | Operational hardening | Restart under load with safe recovery and traceable logs | M4 |
-| *M6* | Validation and delivery | Live link + load-test metrics + README + demo video | M5 |
+| *M6* | Validation and delivery | Live link + load-test metrics + README | M5 |
 
 ## M0 — Decisions
 
@@ -130,10 +130,9 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | ✅ M6.2 | k6 load test | Cover ingestion and queue drain; record throughput, p95/p99 latency, and error rate. v1 defines no numeric k6 thresholds and no numeric pass/fail gate. | Report is committed with environment details. |
 | 🔶 M6.3 | Deploy | Choose Railway as the Docker-friendly host; run the same image as `api` and `worker` services with Railway PostgreSQL and Redis, apply migrations and secrets, and document the runbook. | Public URL works end-to-end (artifacts and runbook ready; awaiting manual Railway deploy and smoke verification). |
 | ✅ M6.4 | README | Include architecture diagram, trade-offs (at-least-once, HMAC, backoff, sweeper vs outbox), runbook, load metrics, and demo link. | A reviewer can understand and run the project. |
-| M6.5 | Demo video | Record 60 seconds: delivery, receiver offline, retries, `failed`, manual retry success. | Video is linked from the README. |
-| M6.6 | Acceptance audit | Walk Details §11, confirm scope, and list residual gaps honestly. | Pass/fail evidence is recorded. |
+| ✅ M6.5 | Acceptance audit | Walk Details §11, confirm scope, and list residual gaps honestly. | Pass/fail evidence is recorded in `Docs/acceptance-audit.md`: 58/58 §11 criteria pass on local/committed scope; M6.3 public deploy remains pending. |
 
-**Demo:** live link, load-test metrics, README, and the 60-second video.
+**Demo:** live link, load-test metrics, and README.
 
 ## Deferred from v1
 

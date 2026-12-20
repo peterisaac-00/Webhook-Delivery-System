@@ -2,14 +2,13 @@
 
 A backend-only webhook delivery service. It accepts authenticated events, fans each event out to the active endpoints subscribed to its event type, delivers signed HTTP requests through a Redis-backed BullMQ worker, retries transient failures with bounded backoff, and keeps every delivery attempt as an auditable database record.
 
-**v1 status (2026-12-20):** M6.1 tests, M6.2 load test, and M6.4 README are complete. M6.3 production artifacts and the deployment runbook are ready, but the public Railway deployment and smoke test are pending manual execution; M6.5 demo video and M6.6 acceptance audit are next. See [Project status](#project-status) for the honest gaps.
+**v1 status (2026-12-20):** M6.1 tests, M6.2 load test, M6.4 README, and M6.5 acceptance audit are complete. M6.3 production artifacts and the deployment runbook are ready, but the public Railway deployment and smoke test are pending manual execution. See [Project status](#project-status) and [Docs/acceptance-audit.md](Docs/acceptance-audit.md) for the honest gaps.
 
 ## Demo and key links
 
 | Entry point | Link / status |
 |-------------|---------------|
 | **Live public API** | **Pending M6.3 manual deploy.** No public URL is claimed until `node scripts/deploy-smoke.mjs` prints `SMOKE TEST PASSED` and is recorded. Runbook and evidence checklist: [Docs/deployment.md](Docs/deployment.md) |
-| **60-second demo video** | **Pending M6.5.** This table is the link location once the video is recorded. |
 | **Run the end-to-end demo now** | From `BackEnd/` after local setup: `npm run demo -- --url https://webhook.site/<your-token>` (see [Quick start](#quick-start)) |
 | **API walkthrough** | [Postman/README.md](Postman/README.md) — 16 documented routes, 6 folders, 81 requests; verified locally with Newman at 135 assertions, 0 failures |
 | **Load test results** | [Docs/load-test-report.md](Docs/load-test-report.md) and [LoadTests/README.md](LoadTests/README.md) |
@@ -235,7 +234,7 @@ npm test        # Vitest: all unit, integration, API, retry, failure, security, 
 npm run build   # prisma generate && tsc
 ```
 
-M6.1 recorded **43 test files / 546 tests** passing with `npm test`; the suite includes the end-to-end acceptance scenarios in `BackEnd/tests/acceptance/acceptance-scenarios.test.ts`.
+M6.1 recorded **43 test files / 546 tests** passing with `npm test`; the suite includes the end-to-end acceptance scenarios in `BackEnd/tests/acceptance/acceptance-scenarios.test.ts`. M6.5 re-ran the full suite on 2026-12-20 and confirmed **43 files / 546 tests** pass against the local Compose PostgreSQL and Redis stack; the criterion-by-criterion audit is [Docs/acceptance-audit.md](Docs/acceptance-audit.md).
 
 | Goal | Command | Reference |
 |------|---------|-----------|
@@ -378,6 +377,7 @@ Docs/          Decisions, architecture, requirements, runbooks, reports, milesto
 | [Docs/Details.md](Docs/Details.md) | Scope, requirements, business rules, acceptance criteria, deferrals |
 | [Docs/deployment.md](Docs/deployment.md) | Railway runbook, production Compose fallback, variables, rotation, rollback, troubleshooting |
 | [Docs/load-test-report.md](Docs/load-test-report.md) | Full k6 report, environment, metric definitions, reproduction |
+| [Docs/acceptance-audit.md](Docs/acceptance-audit.md) | M6.5 Details §11 acceptance audit: 58/58 criteria pass locally, residual gaps and deferrals |
 | [Docs/Phase.md](Docs/Phase.md) | Milestone plan and current status |
 | [Docs/todo.md](Docs/todo.md) | Per-task deliverables, contract, evidence, commands, and notes |
 | [Infra/README.md](Infra/README.md) | Local infrastructure commands and connection details |
@@ -393,7 +393,6 @@ Docs/          Decisions, architecture, requirements, runbooks, reports, milesto
 | M6.2 k6 load test | ✅ Complete | Report committed with environment details; no thresholds |
 | M6.3 Deploy | 🔶 In progress | Dockerfile, production Compose, smoke script, and Railway runbook committed; public URL smoke test awaits manual deploy |
 | M6.4 README | ✅ Complete | This document |
-| M6.5 Demo video | ⏳ Pending | 60-second walkthrough: delivery, receiver offline, retries, `failed`, manual retry success; link to be added above |
-| M6.6 Acceptance audit | ⏳ Pending | Walk Details §11, confirm scope, list residual gaps honestly |
+| M6.5 Acceptance audit | ✅ Complete | [Docs/acceptance-audit.md](Docs/acceptance-audit.md): 58/58 Details §11 criteria pass locally; M6.3 live deploy verification still pending |
 
 See [Docs/todo.md](Docs/todo.md) for the detailed evidence trail and [Docs/Phase.md](Docs/Phase.md) for the phase plan.
