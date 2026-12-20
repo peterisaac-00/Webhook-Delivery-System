@@ -76,6 +76,14 @@ describe("connect flow", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Enter your user API key.",
     );
+    expect(screen.getByLabelText("User API key")).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(screen.getByLabelText("User API key")).toHaveAttribute(
+      "aria-describedby",
+      "connect-api-key-hint connect-error",
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -96,6 +104,10 @@ describe("connect flow", () => {
     expect(alert).toHaveTextContent("Could not connect");
     expect(alert).toHaveTextContent(
       "That API key was not accepted. Check the key and try again.",
+    );
+    expect(screen.getByLabelText("User API key")).toHaveAttribute(
+      "aria-invalid",
+      "true",
     );
     expect(getStoredApiKey()).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);

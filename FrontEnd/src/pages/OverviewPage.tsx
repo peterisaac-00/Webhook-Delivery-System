@@ -129,7 +129,7 @@ export function OverviewPage() {
                 />
               </div>
             ) : recentDeliveriesQuery.isLoading ? (
-              <div className="table-wrap">
+              <div className="table-wrap" role="region" aria-label="Recent deliveries table" tabIndex={0}>
                 <table className="table">
                   <thead>
                     <tr>
@@ -157,7 +157,7 @@ export function OverviewPage() {
                 }
               />
             ) : (
-              <div className="table-wrap">
+              <div className="table-wrap" role="region" aria-label="Recent deliveries table" tabIndex={0}>
                 <table className="table">
                   <thead>
                     <tr>
@@ -257,8 +257,8 @@ export function OverviewPage() {
                   </li>
                 ))}
               </ul>
-            ) : recentEvents.length === 0 ? (
-              <EmptyState
+              ) : recentEvents.length === 0 ? (
+                <EmptyState
                 icon={Zap}
                 title="No events yet"
                 description="Send a test event to verify your endpoints and inspect delivery attempts."

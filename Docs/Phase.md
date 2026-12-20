@@ -266,7 +266,7 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 **Goal:** inspect delivery state and retry failed deliveries.
 **Docs:** Details — Design Specification §6.5; Phase F5; todo.md F5
-**Status:** ✅ F5 implementation and automated verification complete (2026-12-20). The local-stack walkthrough and owner review are still pending because Docker, PostgreSQL, and Redis are unavailable in this sandbox.
+**Status:** ✅ F5 implementation, automated verification, and owner-confirmed local-stack walkthrough complete (2026-12-20). The live stack was exercised by the owner locally; it was not rerun in this sandbox because Docker, PostgreSQL, and Redis are unavailable here.
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
@@ -275,11 +275,11 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 | ✅ F5.3 | Manual retry | Retry button only for `failed` deliveries with loading/error handling; success callout links to the new delivery row while the original stays failed; invalidates delivery and overview queries. | Retry result and conflict/error states are covered by component tests. |
 | ✅ F5.4 | Phase tests | Tests cover status filtering, pagination, polling intervals, detail/attempt rendering, deleted endpoint, missing delivery, and retry result/error states. | All automated checks pass: 11 files / 76 tests, TypeScript, production build, and whitespace check. |
 
-**Acceptance evidence (2026-12-20):** `npm test -- --reporter=dot` — ✅ 11 files, 76 tests; `npm run build` — ✅ typecheck and production build (2296 modules; JS 362.22 kB / 109.88 kB gzip, CSS 31.08 kB / 6.78 kB gzip); `git diff --check` — ✅. Live API walkthrough — ⏸ not run because Docker, PostgreSQL, and Redis are unavailable in this sandbox. Owner review — ⏳ pending.
+**Acceptance evidence (2026-12-20):** `npm test -- --reporter=dot` — ✅ 11 files, 76 tests; `npm run build` — ✅ typecheck and production build (2296 modules; JS 362.22 kB / 109.88 kB gzip, CSS 31.08 kB / 6.78 kB gzip); `git diff --check` — ✅. Live API walkthrough — ✅ owner confirmed locally: event delivery failed after five attempts; after changing the receiver to HTTP 200, retry created a new successful delivery while the original remained failed. This was not rerun in the sandbox because Docker, PostgreSQL, and Redis are unavailable here. Owner review — ✅ confirmed.
 
-**Remaining phase acceptance:** the end-to-end local-stack demo and owner review are still pending; the checkmarks above mark the implementation and automated tests, not completion of those remaining acceptance steps.
+**Phase acceptance:** implementation, automated tests, owner-confirmed end-to-end local-stack demo, and owner review are complete. The live-stack result above is an owner-reported local test, not a test run in this sandbox.
 
-**Demo:** pending — take a receiver offline, inspect failed attempts, retry the failed delivery, and watch the new delivery succeed against the local stack.
+**Demo:** ✅ owner-confirmed local walkthrough — receiver failure reached five attempts; after changing the receiver to return HTTP 200, retry created a new successful delivery and preserved the original failed record.
 
 ---
 
@@ -287,14 +287,17 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 **Goal:** production-quality finish and documentation.
 **Docs:** Details — Design Specification §7–§8; Phase F6; todo.md F6
+**Status:** ✅ Complete (2026-12-20); responsive/accessibility fixes, existing-doc updates, and frontend verification are complete. Browser checks used synthetic API fixtures; the previously confirmed live F5 stack test was not rerun in this Docker-less sandbox.
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
-| ⏸ F6.1 | Responsive and accessibility polish | Check desktop and mobile widths, table/scroll behavior, mobile nav; audit keyboard/focus for dialogs, toggles, forms, focus rings, and reduced-motion handling. | No overflow, focus traps, or contrast failures found at target widths; reduced motion respected. |
-| ⏸ F6.2 | Documentation and evidence | Update existing docs (`Docs/Details.md`, `Docs/Architecture.md`, `Docs/Phase.md`, `Docs/todo.md`) with setup, dev proxy, API base URL, running tests/build, limitations (no login/admin/CORS), and phase evidence; do not add new markdown files. | A reviewer can set up and run the frontend from existing docs; phase evidence recorded. |
-| ⏸ F6.3 | Final verification and review | Run the full frontend suite, typecheck, production build, and acceptance walkthrough. | All checks pass; acceptance walkthrough completed; phase reviewed. |
+| ✅ F6.1 | Responsive and accessibility polish | Check desktop and mobile widths, table/scroll behavior, mobile nav; audit keyboard/focus for dialogs, toggles, forms, focus rings, and reduced-motion handling. | Chromium checks at 320, 390, 768, and 1440 px found no document overflow; tables scroll internally; dialog focus/ Escape restoration, switch keyboard activation, table keyboard scrolling, visible focus, and reduced motion verified. Placeholder contrast was corrected to the audited text token; audited text pairs are at least 4.82:1. |
+| ✅ F6.2 | Documentation and evidence | Update existing docs (`Docs/Details.md`, `Docs/Architecture.md`, `Docs/Phase.md`, `Docs/todo.md`) with setup, dev proxy, API base URL, running tests/build, limitations (no login/admin/CORS), and phase evidence; do not add new markdown files. | Existing setup/architecture docs and phase evidence updated; reviewer can follow the documented frontend setup and verification commands. |
+| ✅ F6.3 | Final verification and review | Run the full frontend suite, typecheck, production build, and acceptance walkthrough. | 11 test files / 76 tests pass; typecheck and production build pass; Chromium acceptance checks pass; owner-confirmed F5 live retry walkthrough recorded with its environment caveat. |
 
-**Demo:** run typecheck, tests, production build, and the full acceptance walkthrough from the existing docs.
+**Acceptance evidence (2026-12-20):** `npm test -- --reporter=dot` — ✅ 11 files, 76 tests; `npm run typecheck` — ✅; `npm run build` — ✅ 2296 modules (JS 362.82 kB / 109.96 kB gzip; CSS 31.14 kB / 6.79 kB gzip); Chromium responsive, keyboard, dialog, switch, table-scroll, reduced-motion, and contrast checks — ✅. At 320 px, table scrolling remained within named keyboard-focusable regions and the Connect card measured 288 px with no page overflow. Synthetic API fixtures were used for browser checks; no real key or user data was used. Docker/PostgreSQL/Redis were unavailable, so the live backend was not rerun in this sandbox; see the owner-confirmed F5 walkthrough above. `git diff --check` — ✅.
+
+**Demo:** ✅ frontend acceptance walkthrough and checks completed; the separately owner-confirmed live backend retry walkthrough is recorded under F5.
 **Optional later:** deployment notes for serving the built frontend same-origin/proxied to the API (no backend changes in this plan).
 
 ---

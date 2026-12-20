@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: v2 frontend F5 implementation complete (automated checks pass; live-stack demo not run in this sandbox), awaiting owner review; F1–F4 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
+## Current milestone: v2 frontend F6 complete (automated checks and browser acceptance pass; F5 live-stack retry walkthrough confirmed by owner locally); F1–F4 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -45,8 +45,8 @@
 | F2 | F2 — Overview dashboard | 🔍 In review | — |
 | F3 | F3 — Endpoint management | 🔍 In review | — |
 | F4 | F4 — Events list, detail, and send-event composer | 🔍 In review | 2026-12-20 |
-| F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | 🔍 In review | 2026-12-20 |
-| F6 | F6 — Responsive/a11y polish, docs, final verification | ⏸ Not started | — |
+| F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | ✅ Done | 2026-12-20 |
+| F6 | F6 — Responsive/a11y polish, docs, final verification | ✅ Done | 2026-12-20 |
 
 ---
 
@@ -3139,7 +3139,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover retry flow and attempts rendering; demo covers a failing endpoint through retry to success; phase reviewed.
 
-*Status:* 🔍 Implementation and automated verification complete (2026-12-20); local-stack walkthrough and owner review pending. Docker, PostgreSQL, and Redis are unavailable in this sandbox.
+*Status:* ✅ Implementation, automated verification, owner-confirmed local-stack walkthrough, and owner review complete (2026-12-20). The live stack was tested locally by the owner; it was not rerun in this sandbox because Docker, PostgreSQL, and Redis are unavailable here.
 
 ### Deliverables
 
@@ -3159,8 +3159,8 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | TypeScript and production build | `npm run build` in `FrontEnd/` | ✅ Pass — TypeScript 0 errors; Vite 2296 modules; JS 362.22 kB (109.88 kB gzip), CSS 31.08 kB (6.78 kB gzip) |
 | Component and helper tests | `npm test -- --reporter=dot` in `FrontEnd/` | ✅ Pass — 11 files, 76 tests |
 | Whitespace check | `git diff --check` | ✅ Pass |
-| F5 live-stack walkthrough | Pending: fail a receiver, inspect the attempts, retry, and observe the new delivery succeed against the local API | ⏸ Not run; Docker, PostgreSQL, and Redis are unavailable in this sandbox |
-| Owner review | F5 presented for review | ⏳ Pending |
+| F5 live-stack walkthrough | Owner-confirmed local run: event failed after five attempts; receiver changed to HTTP 200; retry created a new successful delivery while original remained failed | ✅ Owner confirmed; not rerun in this sandbox (Docker, PostgreSQL, and Redis unavailable) |
+| Owner review | F5 presented for review | ✅ Confirmed by owner |
 
 ### Verification commands
 
@@ -3176,8 +3176,8 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 |-------|------|
 | Polling | Delivery lists poll at 3 seconds while a live-status tab is selected or any visible row is pending/retrying; detail and attempts stop polling once the delivery is terminal. Interval decisions have unit coverage. |
 | Retry behavior | `POST /deliveries/:id/retry` creates a different delivery ID; the original detail remains failed and can be audited. A `409` is surfaced without mutating the original UI record. |
-| Live demo limitation | Docker, PostgreSQL, and Redis were unavailable in the task sandbox, so only automated API-mocked UI tests were run. |
-| Next task | Complete the local-stack walkthrough and owner review, then proceed to F6 — Responsive/a11y polish, docs, and final verification. |
+| Live demo attribution | The owner confirmed the live local retry walkthrough (five failed attempts, then HTTP 200 after retry, new successful delivery, original remains failed). This result was not independently rerun in the task sandbox, where Docker, PostgreSQL, and Redis are unavailable. |
+| Next task | F5 complete; F6 — Responsive/a11y polish, docs, and final verification — complete. |
 
 ## F6 — Polish, accessibility, docs, and final verification
 
@@ -3185,12 +3185,33 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* full frontend test suite, typecheck, and production build pass; acceptance walkthrough completed; phase reviewed.
 
-*Status:* ⏸ Not started — blocked on F5 review.
+*Status:* ✅ Complete (2026-12-20). Responsive/accessibility polish, docs, Chromium acceptance checks, all frontend verification, and phase review are complete. Browser tests used synthetic API fixtures; the backend live walkthrough cited below was confirmed by the owner locally and was not rerun here because Docker/PostgreSQL/Redis are unavailable.
 
 ### Planned work
 
-- Responsive check at desktop and mobile widths; table/scroll behavior; mobile nav.
-- Keyboard and focus audit: dialogs, toggles, forms, focus rings, reduced-motion handling.
-- Update existing docs (`Docs/Details.md`, `Docs/Architecture.md`, `Docs/Phase.md`, `Docs/todo.md`) with setup, dev proxy, API base URL, running tests/build, and limitations (no login/admin/CORS); do not add new markdown files.
-- Update `Docs/Phase.md` task statuses and `Docs/todo.md` evidence for each completed phase.
-- Optional later: deployment notes for serving the built frontend same-origin/proxied to the API (no backend changes in this plan).
+- ✅ Responsive checks at 320, 390, 768, and 1440 px; named table regions remain internally scrollable and the page does not overflow; mobile navigation checked.
+- ✅ Keyboard and focus audit: dialog tab containment/Escape restoration, keyboard-operated switch, table keyboard scrolling, visible focus, form errors, and reduced-motion handling.
+- ✅ Updated existing `Docs/Details.md`, `Docs/Architecture.md`, `Docs/Phase.md`, and `Docs/todo.md` with setup, dev proxy, API base URL, verification commands, known auth/admin/CORS limitations, and phase evidence; no new markdown file added.
+- ✅ Recorded phase statuses and evidence in `Docs/Phase.md` and this file.
+- ⏸ Optional later: deployment notes for serving the built frontend same-origin/proxied to the API (no backend changes in this plan).
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Frontend automated tests | `npm test -- --reporter=dot` in `FrontEnd/` (Node v24.24.0) | ✅ Pass — 11 files, 76 tests |
+| TypeScript | `npm run typecheck` in `FrontEnd/` | ✅ Pass |
+| Production build | `npm run build` in `FrontEnd/` | ✅ Pass — Vite 2296 modules; JS 362.82 kB (109.96 kB gzip), CSS 31.14 kB (6.79 kB gzip) |
+| Browser responsiveness and interaction | Chromium with synthetic API fixtures at 320, 390, 768, and 1440 px; table, dialog, keyboard, switch, reduced-motion, and Connect form checks | ✅ Pass — no document overflow; table scroll stays within regions; focus and interactions work as expected |
+| Text contrast | Computed contrast audit of documented text/background pairs, including form placeholders | ✅ Pass after changing placeholder color to `var(--text-3)`; audited pairs ≥4.82:1 (placeholder on white: 5.31:1) |
+| Live backend acceptance | F5 local event failure/retry walkthrough | ✅ Owner confirmed locally; not rerun in this sandbox because Docker, PostgreSQL, and Redis are unavailable |
+| Whitespace check | `git diff --check` | ✅ Pass |
+
+### Verification commands
+
+| Step | Command |
+|------|---------|
+| Typecheck | From `FrontEnd/`: `npm run typecheck` |
+| Production build | From `FrontEnd/`: `npm run build` |
+| Run tests | From `FrontEnd/`: `npm test` |
+| Local frontend | Follow setup and API proxy configuration in `Docs/Details.md` and `Docs/Architecture.md`; browser checks in this phase used synthetic API fixtures, not a real API key |

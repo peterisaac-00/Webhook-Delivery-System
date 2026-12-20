@@ -291,7 +291,7 @@ function EventList() {
             />
           </div>
         ) : listQuery.isLoading ? (
-          <div className="table-wrap">
+          <div className="table-wrap" role="region" aria-label="Events table" tabIndex={0}>
             <table className="table">
               <thead>
                 <tr>
@@ -324,7 +324,7 @@ function EventList() {
           />
         ) : (
           <>
-            <div className="table-wrap">
+            <div className="table-wrap" role="region" aria-label="Events table" tabIndex={0}>
               <table className="table event-table">
                 <thead>
                   <tr>

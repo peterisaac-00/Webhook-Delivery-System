@@ -155,6 +155,14 @@
     k6
         Used for load testing and performance testing
 
+### Frontend dashboard (v2)
+
+- The dashboard is React 19 + TypeScript + Vite 8 in `FrontEnd/`; it calls the existing v1 user API and does not add backend routes or state.
+- Local development: start PostgreSQL and Redis with `docker compose -f Infra/docker-compose.yml up -d --wait`, then start the backend API + worker on port 3000 as described in the root README. In a separate terminal run `cd FrontEnd`, `npm ci`, and `npm run dev`; Vite listens on port 5173.
+- The dev server proxies relative `/api` requests to `http://localhost:3000`. `VITE_API_PROXY_TARGET` overrides that development proxy target. `VITE_API_BASE_URL` optionally selects an absolute API origin; leave it empty for the proxy or same-origin deployment. The backend does not enable CORS, so a cross-origin production API URL will be blocked by browsers; use a same-origin reverse proxy.
+- Run dashboard checks from `FrontEnd/`: `npm test`, `npm run typecheck`, and `npm run build` (the build includes typechecking).
+- Connect with an already-provisioned user `whk_...` API key. It is stored in the current browser tab's `sessionStorage`. Registration, login, user administration, bootstrap-key administration, and CORS changes are not part of this dashboard.
+
 ## 9 : Testing Strategy
 
     Unit Testing
@@ -178,3 +186,7 @@
     Load Testing
         Testing system performance under high request volumes
 
+    Frontend Testing
+        Vitest and Testing Library cover components, API client behavior, validation, and polling helpers
+        `npm run typecheck` and `npm run build` validate TypeScript and the production bundle
+        Responsive/keyboard smoke checks supplement automated component tests

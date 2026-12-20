@@ -101,7 +101,7 @@ function DeliveryList() {
         {query.isError ? (
           <div className="panel-pad"><ErrorBanner error={query.error} title="Could not load deliveries" onRetry={() => void query.refetch()} /></div>
         ) : query.isLoading ? (
-          <div className="table-wrap"><table className="table"><thead><tr><th>Status</th><th>Delivery</th><th>Event</th><th>Endpoint</th><th>Attempts</th><th>Updated</th></tr></thead><tbody><TableSkeleton rows={6} columns={6} /></tbody></table></div>
+          <div className="table-wrap" role="region" aria-label="Deliveries table" tabIndex={0}><table className="table"><thead><tr><th>Status</th><th>Delivery</th><th>Event</th><th>Endpoint</th><th>Attempts</th><th>Updated</th></tr></thead><tbody><TableSkeleton rows={6} columns={6} /></tbody></table></div>
         ) : deliveries.length === 0 ? (
           isFiltered ? (
             <EmptyState icon={Send} title={`No ${status} deliveries`} description="No deliveries currently match this status filter." action={<button type="button" className={buttonClass("secondary", "sm")} onClick={() => chooseFilter(undefined)}>Clear filter</button>} />
@@ -110,7 +110,7 @@ function DeliveryList() {
           )
         ) : (
           <>
-            <div className="table-wrap"><table className="table delivery-table">
+            <div className="table-wrap" role="region" aria-label="Deliveries table" tabIndex={0}><table className="table delivery-table">
               <thead><tr><th scope="col">Status</th><th scope="col">Delivery</th><th scope="col">Event</th><th scope="col">Endpoint</th><th scope="col">Attempts</th><th scope="col">Updated</th></tr></thead>
               <tbody>{deliveries.map((delivery) => (
                 <tr key={delivery.id}>
@@ -216,7 +216,7 @@ function DeliveryDetail({ id }: { id: string }) {
                     </div>
                     <p className="attempt-http">{attempt.status_code === null ? "No HTTP response" : `HTTP ${attempt.status_code}`}</p>
                     {attempt.error !== null && <p className="attempt-error">{attempt.error}</p>}
-                    {attempt.response_body !== null && <div className="attempt-response"><span className="attempt-response-label">Response body</span><pre className="response-body">{attempt.response_body === "" ? "(empty)" : attempt.response_body}</pre></div>}
+                    {attempt.response_body !== null && <div className="attempt-response"><span className="attempt-response-label">Response body</span><pre className="response-body" tabIndex={0} aria-label="HTTP response body">{attempt.response_body === "" ? "(empty)" : attempt.response_body}</pre></div>}
                   </div>
                 </li>
               ))}</ol>}

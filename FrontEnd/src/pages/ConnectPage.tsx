@@ -81,7 +81,7 @@ export function ConnectPage() {
         </p>
 
         {error !== null && (
-          <div className="connect-error">
+          <div className="connect-error" id="connect-error">
             <ErrorBanner error={new Error(error)} title="Could not connect" />
           </div>
         )}
@@ -104,7 +104,12 @@ export function ConnectPage() {
                 autoCapitalize="none"
                 spellCheck={false}
                 autoFocus
-                aria-describedby="connect-api-key-hint"
+                aria-invalid={error !== null || undefined}
+                aria-describedby={
+                  error !== null
+                    ? "connect-api-key-hint connect-error"
+                    : "connect-api-key-hint"
+                }
               />
               <button
                 type="button"

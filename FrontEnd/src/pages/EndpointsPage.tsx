@@ -420,7 +420,7 @@ export function EndpointsPage() {
             />
           </div>
         ) : listQuery.isLoading ? (
-          <div className="table-wrap">
+          <div className="table-wrap" role="region" aria-label="Endpoints table" tabIndex={0}>
             <table className="table">
               <thead>
                 <tr>
@@ -451,7 +451,7 @@ export function EndpointsPage() {
           />
         ) : (
           <>
-            <div className="table-wrap">
+            <div className="table-wrap" role="region" aria-label="Endpoints table" tabIndex={0}>
               <table className="table">
                 <thead>
                   <tr>

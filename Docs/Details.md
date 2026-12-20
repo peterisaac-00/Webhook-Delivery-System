@@ -671,9 +671,9 @@ Every page: `PageHeader` (h1 + one-line description + action buttons on the righ
 | Button | Height 36 px (md) / 30 px (sm), radius 8/7 px, gap 8 px, 14/13 px semibold; variants: primary ember fill white text, secondary white with strong border, ghost transparent, danger crimson fill; disabled opacity 0.55; loading shows animated spinner and disables. Links styled as buttons use the same classes. |
 | Icon button | 32×32 px, radius 7 px, 1 px transparent border; hover tint; danger hover crimson tint; used for row actions, copy-compact, dialog close. All have `aria-label` + `title`. |
 | Field | Label 13 px semibold `--text-2`; input/textarea 38 px min-height, radius 8 px, 1 px `--border-strong`; focus accent border + 3 px soft ring; error border crimson + 13 px message below; hint text 12.5 px `--text-3`; textarea mono 13 px / 1.55 for JSON; invalid state sets `aria-invalid`. |
-| Toggle | 36×20 px track, 16 px knob, off neutral / on ember; `role="switch"`, `aria-checked`, visible text label beside it (Active/Inactive). |
+| Toggle | 44×24 px target, 18 px knob, off neutral / on ember; `role="switch"`, `aria-checked`, visible text label beside it (Active/Inactive). |
 | Panel | White surface, 1 px border, 14 px radius, compact shadow; header with title + optional description and action; flush variant for tables/lists; body padding 18–20 px. |
-| Table | 14 px rows, 12 px uppercase column headers on `--surface-2`, 12–14 px cell padding, row hover tint, 1 px row dividers, last row no divider; horizontal scroll wrap on narrow screens; row links underlined on hover/focus; IDs rendered as short mono links + compact copy button; timestamps as relative text with full datetime in `title`. |
+| Table | 14 px rows, 12 px uppercase column headers on `--surface-2`, 12–14 px cell padding, row hover tint, 1 px row dividers, last row no divider; horizontal scroll wrap on narrow screens, labelled as a keyboard-focusable region; row links underlined on hover/focus; IDs rendered as short mono links + compact copy button; timestamps as relative text with full datetime in `title`. |
 | Status badge | Pill, 12 px semibold, tinted background + border, 6 px dot + text label; live `pending`/`retrying` dots pulse. Attempt classification uses the same pill vocabulary. |
 | Chip | Event-type pill, 12 px, neutral surface-2 fill, 1 px border, max 3 visible + "+N" overflow chip with full list tooltip. |
 | Callout | Tinted row with leading icon and 1 px border: success (emerald), info (slate/blue-neutral), warning (amber). Used for send-event result, retry result, receiver verification note. No toasts. |
@@ -754,7 +754,9 @@ Every page: `PageHeader` (h1 + one-line description + action buttons on the righ
 - Semantic landmarks (`aside`, `nav`, `main`), skip link, one `h1` per page, labelled form controls, `aria-describedby` for hints/errors, `aria-invalid` on invalid fields.
 - Native `<dialog>` with `aria-labelledby`, Escape/backdrop close; `role="alert"` for error banners; `aria-live` for copy confirmations.
 - Status never conveyed by color alone (dot + text label). Live status also has pulse animation, disabled under reduced motion.
-- Keyboard reachability for all controls; focus-visible rings on light and dark surfaces; tables keep logical header order and scroll without trapping focus.
+- Keyboard reachability for all controls; focus-visible rings on light and dark surfaces; horizontally scrollable tables are named regions that can receive keyboard focus and scroll without trapping focus. Long response bodies are keyboard-scrollable.
+- Switches expose `role="switch"` and `aria-checked` with a 44×24 px interactive target. Connection errors are associated with the API-key input through `aria-invalid` and `aria-describedby`.
+- Motion is disabled/reduced by `prefers-reduced-motion: reduce`, including the loading spinner, state pulse, transitions, and dialog entrance.
 
 ## 9. Technical decisions resolved in F0
 
@@ -780,3 +782,12 @@ Every page: `PageHeader` (h1 + one-line description + action buttons on the righ
 - [x] Screen behaviors, states, and polling choices approved.
 - [x] Technical decisions in §9 approved.
 - [x] No additional design references or anti-references were added; owner approved as written before F1 started.
+
+## 11. Frontend local setup, verification, and limitations
+
+- Prerequisites: Node.js 24 (`>=24 <25`), npm, and Docker Compose for the full local stack. Follow the repository-root `README.md` Quick start to start PostgreSQL/Redis, configure the backend, run migrations, provision a `whk_...` user key, and start API + worker.
+- From `FrontEnd/`, run `npm ci` and `npm run dev`. Vite serves the dashboard at `http://localhost:5173` and proxies `/api` to `http://localhost:3000` by default. Set `VITE_API_PROXY_TARGET` in `FrontEnd/.env` only when the local backend is elsewhere.
+- `VITE_API_BASE_URL` is optional and defaults to relative `/api`. Use an absolute API origin only when that backend explicitly permits the dashboard origin with CORS; the current backend does not send CORS headers. For deployment, serve the dashboard and proxy `/api` same-origin rather than assuming Vite's development proxy exists in production.
+- Frontend checks, from `FrontEnd/`: `npm test` (Vitest), `npm run typecheck` (TypeScript), and `npm run build` (typecheck plus production bundle).
+- Connection is by pasting an existing user API key; it is kept in the current tab's `sessionStorage`. There is no registration, password login, logout/session service, user administration, or bootstrap API-key administration UI. Bootstrap keys are not dashboard credentials.
+- The frontend makes no backend CORS or route changes. Real event/delivery behavior requires the API, PostgreSQL, Redis, worker, and a public HTTPS receiver that passes SSRF validation; mocked UI tests do not substitute for that end-to-end check.
