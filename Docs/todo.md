@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M6 — Validation and Delivery complete; M6.1–M6.5 complete with live Railway evidence
+## Current milestone: v2 frontend F1 verified (local-stack demo passed), awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -40,6 +40,13 @@
 | M6 | M6.3 — Deploy | ✅ Done | 2026-12-20 |
 | M6 | M6.4 — README | ✅ Done | 2026-12-20 |
 | M6 | M6.5 — Acceptance audit | ✅ Done | 2026-12-20 |
+| F0 | F0 — Design definition and decisions | ✅ Done | 2026-12-20 |
+| F1 | F1 — Scaffold, design system, API client, connection shell | 🔍 In review | — |
+| F2 | F2 — Overview dashboard | ⏸ Not started | — |
+| F3 | F3 — Endpoint management | ⏸ Not started | — |
+| F4 | F4 — Events list, detail, and send-event composer | ⏸ Not started | — |
+| F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | ⏸ Not started | — |
+| F6 | F6 — Responsive/a11y polish, docs, final verification | ⏸ Not started | — |
 
 ---
 
@@ -2883,3 +2890,185 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | k6/Newman | Not re-run in M6.5; results cited from committed `Docs/load-test-report.md` and the M4.5 record |
 | M6.5 complete | M6.5 done-when is pass/fail evidence recorded, which `Docs/acceptance-audit.md` satisfies even while M6.3's external deploy verification remains open |
 | Next task | Complete M6.3 manual Railway deploy and record `SMOKE TEST PASSED` in `Docs/todo.md` M6.3; mark M6.3 ✅ in `Docs/todo.md` and `Docs/Phase.md`. |
+
+---
+
+# v2 Frontend Todo
+
+Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Frontend Phase Plan"; design and product truth live in `Docs/Details.md`. All frontend records stay in these existing docs (no new markdown files).
+
+## F0 — Design definition and decisions
+
+*Goal:* settle the visual world, layout, tokens, component vocabulary, and open product/technical details before more UI code is written, in collaboration with the owner.
+
+*Done when:* design direction agreed; design spec recorded in `Docs/Details.md`; open decisions resolved; owner approves.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Product context | Platform, stack, users, purpose, positioning, operating context, API constraints, principles, accessibility | `Docs/Details.md` |
+| 2 | Design specification | Direction contract (Dispatch ledger; sidebar + dense tables; calm precise ops tool), tokens, layout, component vocabulary, screen specs, states, accessibility, F0 technical decisions | `Docs/Details.md` |
+| 3 | Frontend phase plan | F0–F6 phases recorded alongside the v1 milestones | `Docs/Phase.md` |
+
+### Acceptance evidence
+
+| Done-when criterion | Verification performed | Result |
+|---------------------|------------------------|--------|
+| Design direction agreed | Owner answered direction, layout/density, and tone questions | ✅ Dispatch ledger, sidebar + dense tables, calm precise ops tool |
+| Design spec recorded | Tokens, components, screens, and technical decisions written into existing docs | ✅ `Docs/Details.md` |
+| Open decisions resolved | API base, key storage, error parsing, polling, dialogs, secret handling, pagination, styling, admin scope recorded | ✅ `Docs/Details.md` §9 of design spec |
+| Owner approval | Owner selected "Approve — start F1" | ✅ Approved as written on 2026-12-20 |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| No code in F0 | F0 was documentation and owner review only; draft frontend pages were held until sign-off |
+| Design record | Kept in existing `Docs/Details.md` instead of a new markdown file |
+| Next task | F1 — scaffold, design system, API client, connection shell. |
+
+---
+
+## F1 — Scaffold, design system, API client, connection shell
+
+*Goal:* a runnable React + TypeScript + Vite app with the approved design tokens, shared UI primitives, typed API layer, auth-based connection screen, and authenticated layout shell.
+
+*Done when:* tests for API error parsing, key storage, validation helpers, and connect flow pass; `npm run build` passes; demo connects with a real provisioned key and shows the shell; phase reviewed.
+
+*Status:* 🔍 In review — automated gates green; local-stack proxy and browser demo passed on 2026-12-20; owner review pending.
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Vite + React + TypeScript scaffold | Pinned React 19.3.1, TypeScript 7.0.2, Vite 8.4.4, React Router 7.18.8, TanStack Query 5.108.9, lucide-react 1.94.0; Vitest 5.1.2 + jsdom + Testing Library; Node `>=24 <25` | `FrontEnd/package.json`, `FrontEnd/package-lock.json`, `FrontEnd/tsconfig.json`, `FrontEnd/index.html` |
+| 2 | Dev proxy and test config | `/api` proxied to `http://localhost:3000` default via `VITE_API_PROXY_TARGET`; jsdom setup file | `FrontEnd/vite.config.ts`, `FrontEnd/vitest.config.ts`, `FrontEnd/src/test/setup.ts`, `FrontEnd/.env.example` |
+| 3 | Design system | Approved tokens, base styles, responsive shell, focus/selection/scrollbars, reduced-motion rules, component styles | `FrontEnd/src/styles.css` |
+| 4 | Shared primitives | Button, PageHeader, Panel, ErrorBanner, Callout, StatusBadge, ClassificationBadge, EmptyState, Skeleton/TableSkeleton, CopyButton, Toggle, Pagination, JsonBlock, Dialog, ConfirmDialog, SecretDialog | `FrontEnd/src/components/ui.tsx` |
+| 5 | Authenticated layout shell | Skip link, ink sidebar, Overview/Endpoints/Events/Deliveries nav, connection card, disconnect, mobile top bar | `FrontEnd/src/components/Layout.tsx` |
+| 6 | Typed API client | All 13 dashboard user routes, D18 envelope parsing with `details.issues`, network error mapping, `204` handling, global `401` event | `FrontEnd/src/lib/api.ts`, `FrontEnd/src/lib/types.ts` |
+| 7 | Session + auth state | `sessionStorage` key `wds.dashboard.apiKey` with storage-blocked guards; validates key via `GET /api/v1/endpoints?limit=1` before storing; clears cache on disconnect/401 | `FrontEnd/src/lib/session.ts`, `FrontEnd/src/auth/AuthContext.tsx` |
+| 8 | Connect screen, guards, routing | Show/hide key, friendly `401`/`403`/network errors, redirect back to requested route; placeholders for F2–F5; not-found route | `FrontEnd/src/pages/ConnectPage.tsx`, `FrontEnd/src/pages/NotFoundPage.tsx`, `FrontEnd/src/pages/PlaceholderPage.tsx`, `FrontEnd/src/App.tsx`, `FrontEnd/src/main.tsx` |
+| 9 | Helpers and tests | Format/validation helpers; API, session, validation, format tests and connect-flow component tests | `FrontEnd/src/lib/format.ts`, `FrontEnd/src/lib/validation.ts`, `FrontEnd/src/lib/{api,session,validation,format}.test.ts`, `FrontEnd/src/pages/ConnectPage.test.tsx` |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Typecheck | `npm run typecheck` in `FrontEnd/` | ✅ Pass (0 errors) |
+| Unit/component tests | `npm test` in `FrontEnd/` | ✅ Pass — 5 files, 42 tests |
+| Production build | `npm run build` in `FrontEnd/` | ✅ Pass — 2290 modules; JS 302.61 kB (95.55 kB gzip), CSS 18.82 kB (4.80 kB gzip) |
+| API error parsing | Tests cover D18 envelope, `details.issues`, field mapping, non-JSON fallback, network failure, explicit-key 401 suppression, stored-key 401 event | ✅ Pass |
+| Key storage | Tests cover set/get/clear, whitespace-as-missing, storage throwing | ✅ Pass |
+| Validation helpers | Tests cover event types bounds/dedupe, payload JSON/object/array/1 MiB cap, event type bounds, URL shape/credentials/fragment/length | ✅ Pass |
+| Connect flow | Tests cover empty key, 401 message, 403 bootstrap explanation, successful validation/storage/redirect, restore + disconnect, unauthorized event return | ✅ Pass |
+| Local stack | Compose PostgreSQL and Redis already healthy; `npm run migrate` confirmed no pending migrations; backend `PROCESS_ROLE=all npm run dev` served `http://localhost:3000` (`/api/v1/endpoints?limit=1` unauthenticated → `401`); Vite dev server served `http://127.0.0.1:5173`. | ✅ Pass |
+| Dev proxy | Through `http://127.0.0.1:5173/api/v1/endpoints?limit=1`: freshly provisioned `whk_` key → `200` `{"data":[],"pagination":{"limit":1,"offset":0,"total":0}}`; invalid `whk_` key → `401` `{"error":{"code":"unauthorized","message":"Missing or invalid credentials"}}`. | ✅ Pass |
+| Browser connect demo | Headless Chrome (CDP) on the Vite dev server with a freshly provisioned `whk_` key: unauthenticated `/deliveries` redirected to `/connect` with nothing stored; invalid key showed "That API key was not accepted..." and stored nothing; valid key stored the key, returned to `/deliveries`, showed `Connected`, all four nav items with the active item marked, and never exposed the key in page text; unknown route rendered "Page not found"; disconnect returned to `/connect` and cleared the key; a stored key restored the shell at `/`; 0 console exceptions. | ✅ Pass |
+| Stored-key 401 | Verified by unit/component tests covering the global `401` event clearing session/cache and returning to `/connect`; on the F1 placeholder shell a page reload makes no API call, so the event fires on the first authenticated request in F2+. | ✅ Pass (covered by tests; browser caveat noted) |
+| Owner review | F1 presented at phase gate | ⏳ Pending |
+
+### Verification commands
+
+| Step | Command |
+|------|---------|
+| Typecheck | From `FrontEnd/`: `npm run typecheck` |
+| Run tests | From `FrontEnd/`: `npm test` |
+| Production build | From `FrontEnd/`: `npm run build` |
+| Local demo | Start Compose (`docker compose -f Infra/docker-compose.yml up -d --wait`), backend (`PROCESS_ROLE=all npm run dev`), provision a `whk_` key (`npm run provision -- --email <email> --name <name>`), then `npm run dev` in `FrontEnd/` and open `http://localhost:5173` |
+| Proxy check | `curl -i "http://127.0.0.1:5173/api/v1/endpoints?limit=1" -H "Authorization: Bearer <whk_key>"` returns `200`; an invalid key returns `401` with the D18 error envelope |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Scope discipline | F2–F5 draft pages were removed; authenticated routes show placeholders until each phase starts |
+| API coverage | 13 user routes covered; the 3 bootstrap `/api-keys` routes are intentionally out of scope |
+| Auth race avoidance | The API module reads `sessionStorage` directly; global `401` clears session/cache via a window event |
+| Stored-key 401 caveat | On the F1 placeholder shell no API call runs on load, so a stale stored key is only rejected when the first authenticated request fires; covered by unit/component tests until F2 adds real queries |
+| Local demo environment | Windows + Chrome headless via CDP, 1440×900; temporary E2E script lived in the OS temp folder, not in the repo; provisioned verification keys were not committed or printed |
+| Design reference | `Docs/Details.md` (v2 Product Context + F0 Design Specification); phase plan in `Docs/Phase.md` |
+| Next task | Owner reviews F1 evidence and signs off before F2 starts. |
+
+---
+
+## F2 — Overview dashboard
+
+*Goal:* an operational overview built from real API data.
+
+*Done when:* tests cover stat aggregation and overview rendering states; demo shows real data from a local stack; phase reviewed.
+
+*Status:* ⏸ Not started — blocked on F1 review.
+
+### Planned work
+
+- Delivery health breakdown using pagination totals for all four statuses; stacked bar plus accessible counts linking to filtered deliveries.
+- Recent deliveries list, recent events list, workspace totals (endpoints, events, deliveries).
+- Auto-refresh while deliveries are `pending`/`retrying`.
+- Loading skeletons, empty states that teach next actions, error banners with retry.
+- Quick actions to send an event and add an endpoint.
+
+## F3 — Endpoint management
+
+*Goal:* full endpoint CRUD and signing-secret handling through the UI.
+
+*Done when:* tests cover event-type parsing/validation and endpoint form/dialog behaviors; demo creates, edits, rotates, toggles, deletes an endpoint against the real API; phase reviewed.
+
+*Status:* ⏸ Not started — blocked on F2 review.
+
+### Planned work
+
+- Paginated endpoint list with URL, event-type chips, active toggle, updated time.
+- Create endpoint form (URL, event types, active) with client validation and backend `validation_error`/`ssrf_blocked` surfacing.
+- Inline edit (URL, event types, active) with SSRF/URL re-validation errors.
+- One-time signing-secret dialog on create and rotate-secret, with copy action and "shown once" warning.
+- Soft delete with confirmation explaining history retention; active/inactive toggle with pending/disabled states; empty/loading/error states.
+
+## F4 — Events list, detail, and send-event composer
+
+*Goal:* browse events and ingest events from the dashboard.
+
+*Done when:* tests cover payload parsing/validation and composer result/error states; demo sends an event and opens its detail; phase reviewed.
+
+*Status:* ⏸ Not started — blocked on F3 review.
+
+### Planned work
+
+- Paginated event list (type, ID with copy, payload preview, received time).
+- Event detail: metadata, event ID copy, pretty-printed payload with copy, receiver verification note and link to deliveries.
+- Send-event composer: type field, JSON payload editor, sample payload helper, client validation (type bounds, valid object/array, 1 MiB limit), inline backend issues.
+- `202` result panel with `event_id`, `delivery_count`, zero-match guidance, links to the new event and deliveries.
+- Query invalidation for events/deliveries/overview after ingestion.
+
+## F5 — Deliveries list, detail, attempts timeline, manual retry
+
+*Goal:* inspect delivery state and retry failed deliveries.
+
+*Done when:* tests cover retry flow and attempts rendering; demo covers a failing endpoint through retry to success; phase reviewed.
+
+*Status:* ⏸ Not started — blocked on F4 review.
+
+### Planned work
+
+- Paginated deliveries list with status filter tabs in the URL (`?status=`), polling when in flight, links to events/details.
+- Delivery detail: summary metadata, event context, endpoint context (graceful when soft-deleted), polling while in flight.
+- Attempts timeline: attempt number, classification badge, HTTP status or no-response state, error text, response body, timestamps.
+- Manual retry button only for `failed` deliveries; loading/error handling; success callout linking to the new delivery row while the original stays failed.
+- 404/error handling for missing or foreign deliveries.
+
+## F6 — Polish, accessibility, docs, and final verification
+
+*Goal:* production-quality finish and documentation.
+
+*Done when:* full frontend test suite, typecheck, and production build pass; acceptance walkthrough completed; phase reviewed.
+
+*Status:* ⏸ Not started — blocked on F5 review.
+
+### Planned work
+
+- Responsive check at desktop and mobile widths; table/scroll behavior; mobile nav.
+- Keyboard and focus audit: dialogs, toggles, forms, focus rings, reduced-motion handling.
+- Update existing docs (`Docs/Details.md`, `Docs/Architecture.md`, `Docs/Phase.md`, `Docs/todo.md`) with setup, dev proxy, API base URL, running tests/build, and limitations (no login/admin/CORS); do not add new markdown files.
+- Update `Docs/Phase.md` task statuses and `Docs/todo.md` evidence for each completed phase.
+- Optional later: deployment notes for serving the built frontend same-origin/proxied to the API (no backend changes in this plan).

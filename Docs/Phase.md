@@ -145,3 +145,158 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | Dual-secret rotation | v1 rotation via the dedicated route immediately replaces the previous secret; the receiver must be updated before the next delivery attempt. |
 | Cursor pagination | Offset pagination is enough for v1 volume. |
 | Per-route roles and API key scopes | v1 only needs owner-scoped user keys plus the bootstrap admin key. |
+
+---
+
+# Webhook Delivery System — v2 Frontend Phase Plan
+
+This plan covers the React dashboard over the existing v1 backend API. It follows the same vertical-slice discipline as the v1 backend milestones above: phases run in order, each phase is reviewable, and a phase is done only when its **Done when** condition is true, its demo works, and its tests are green.
+
+**Rules**
+
+- Do not modify backend behavior or add backend routes in v2 frontend phases.
+- All markdown files live inside `Docs/`.
+- A phase starts only after the previous phase has passed review.
+- Decisions not already recorded in `Docs/decisions.md` or `Docs/Details.md` are asked before coding.
+- Tests belong to each phase, not only the final phase.
+
+## Agreed inputs (from planning Q&A)
+
+| Topic | Decision |
+|-------|----------|
+| Authentication | Paste user API key (`whk_...`); stored in `sessionStorage` for the tab session; sent as `Authorization: Bearer <key>`. |
+| API access | Vite dev proxy `/api` -> `http://localhost:3000`; same-origin deployment recommended later. Backend CORS is not changed. |
+| Scope | Full dashboard: connection, overview, endpoints, events, deliveries (incl. attempts + manual retry). |
+| Admin API keys | Bootstrap-only routes stay outside the dashboard (no login, no `/users` listing). |
+| Realtime | No SSE/WebSocket; poll lists/details while deliveries are `pending` or `retrying`. |
+
+## Phase Overview
+
+| Phase | Outcome | Demo | Depends on |
+|-------|---------|------|------------|
+| *F0* | Design and frontend decisions approved | Walk through design spec in `Docs/Details.md` | — |
+| *F1* | Scaffold, design system, API client, connection shell | Connect with a provisioned `whk_` key and show the shell | F0 |
+| *F2* | Overview dashboard from real API data | Dashboard shows health, recent deliveries/events, totals | F1 |
+| *F3* | Endpoint management | Create, edit, rotate secret, toggle, delete an endpoint | F2 |
+| *F4* | Events list, detail, and composer | Send event, inspect payload, open event detail | F3 |
+| *F5* | Deliveries list, detail, attempts timeline, retry | Failing endpoint → failed attempts → manual retry succeeds | F4 |
+| *F6* | Responsive/a11y polish, docs, final verification | Acceptance walkthrough and full frontend verification | F5 |
+
+## F0 — Design definition and frontend decisions
+
+**Goal:** settle the visual world, layout, tokens, component vocabulary, and open product/technical details before more UI code is written, in collaboration with the owner.
+**Docs:** Details — Product Context (v2), Design Specification (F0)
+
+| # | Task | Detail | Done when |
+|---|------|--------|-----------|
+| ✅ F0.1 | Product context | Record platform, stack, users, purpose, positioning, operating context, API constraints, principles, and accessibility for the v2 dashboard. | Product context exists in `Docs/Details.md` without inventing backend behavior. |
+| ✅ F0.2 | Design specification | Define direction (Dispatch ledger; sidebar + dense tables; calm precise ops tool), tokens, layout, component vocabulary, screen specs, states, accessibility, and technical decisions. | Spec is recorded in `Docs/Details.md` and approved by the owner as written. |
+| ✅ F0.3 | Open decisions and phase plan | Resolve API base URL, key storage, error parsing, polling, dialogs, secret handling, pagination, styling, and admin scope; list F0–F6 in this file. | No open decisions remain for F1; owner signs off. |
+
+**Demo:** walk through the design spec in `Docs/Details.md` together and confirm no open questions remain for F1.
+**Note:** no application code is written in F0.
+
+---
+
+## F1 — Scaffold, design system, API client, and connection shell
+
+**Goal:** a runnable React + TypeScript + Vite app with the approved design tokens, shared UI primitives, typed API layer, auth-based connection screen, and authenticated layout shell.
+**Docs:** Details — Design Specification (F0); Phase F1; todo.md F1
+
+| # | Task | Detail | Done when |
+|---|------|--------|-----------|
+| ✅ F1.1 | Vite + React + TypeScript scaffold | Pinned React 19.3.1, TypeScript 7.0.2, Vite 8.4.4, React Router 7.18.8, TanStack Query 5.108.9, lucide-react 1.94.0; Node `>=24 <25`; `/api` dev proxy via `VITE_API_PROXY_TARGET`; Vitest 5.1.2 + jsdom + Testing Library. | Project installs, builds, and runs tests; proxy target is configurable. |
+| ✅ F1.2 | Design system and layout shell | Tokens and base styles from `Docs/Details.md` (`styles.css`); shared primitives (`components/ui.tsx`); ink sidebar with skip link, four nav items, connection card, disconnect, mobile top bar. | Shell matches the design spec and is keyboard reachable. |
+| ✅ F1.3 | Typed API client | Cover all 13 dashboard user routes; parse the D18 envelope and `details.issues`; map network failures; handle `204`; dispatch the global `401` event. | API tests cover parsing, field issues, errors, `204`, and stored-key `401` handling. |
+| ✅ F1.4 | Session, auth state, and connect flow | `sessionStorage` key with blocked-storage guards; AuthProvider validates via `GET /api/v1/endpoints?limit=1` before storing and clears cache on disconnect/401; connect screen with show/hide and friendly `401`/`403`/network errors; redirect back to requested route; placeholders and not-found route. | Connect tests pass; invalid keys are never stored; disconnect/401 returns to `/connect`. |
+| ✅ F1.5 | F1 verification and demo | Run tests for API error parsing, key storage, validation helpers, format helpers, and connect flow; run typecheck, production build, and the local-stack connect demo with a provisioned `whk_` key. | 42/42 tests pass; typecheck and build pass; local-stack browser demo passes (redirect, invalid key, valid key, shell/nav, restore, disconnect, not-found, 0 console errors); F1 owner review pending. |
+
+**Demo:** connect with a provisioned `whk_` key, show the shell and navigation, then disconnect and return to the connect screen.
+
+---
+
+## F2 — Overview dashboard
+
+**Goal:** an operational overview built from real API data.
+**Docs:** Details — Design Specification §6.2; Phase F2; todo.md F2
+
+| # | Task | Detail | Done when |
+|---|------|--------|-----------|
+| ⏸ F2.1 | Overview data and polling | Fetch all and four status totals with five `limit=1` delivery list calls; recent deliveries (7), recent events (5), endpoint/event totals; poll while deliveries are `pending`/`retrying`. | Stats aggregation tests pass; polling stops when deliveries are terminal. |
+| ⏸ F2.2 | Overview screen | Header actions ("Send event", "New endpoint"), recent deliveries table, recent events feed, delivery health stacked bar with linked status counts, workspace totals; loading skeletons, teaching empty states, error banners with retry. | Demo shows real data from the local stack in every panel; no invented data. |
+| ⏸ F2.3 | Phase tests and review | Cover stat aggregation and overview loading, empty, error, and content states. | Tests pass; demo passes; phase reviewed. |
+
+**Demo:** open Overview against a local stack and show delivery health, recent events/deliveries, and an in-flight delivery settling.
+
+---
+
+## F3 — Endpoint management
+
+**Goal:** full endpoint CRUD and signing-secret handling through the UI.
+**Docs:** Details — Design Specification §6.3; Phase F3; todo.md F3
+
+| # | Task | Detail | Done when |
+|---|------|--------|-----------|
+| ⏸ F3.1 | Endpoint list and pagination | Paginated endpoint list with URL, event-type chips, active toggle, updated time; loading skeleton, empty state, error retry. | List renders real endpoints with 20-per-page pagination and all states. |
+| ⏸ F3.2 | Create and edit forms | Create endpoint form (URL, event types, active) and inline edit row with client validation mirroring backend rules; surface `validation_error` issues and `ssrf_blocked`. | Tests cover event-type parsing/validation and form error behaviors. |
+| ⏸ F3.3 | Secrets and lifecycle actions | One-time signing-secret dialog on create and rotate-secret with copy action and "shown once" warning; rotate and soft-delete confirmations; active/inactive toggle with pending/disabled states. | Demo creates, edits, rotates, toggles, and deletes an endpoint against the real API; secret never appears outside the dialog. |
+| ⏸ F3.4 | Phase tests and review | Cover endpoint form/dialog behaviors and lifecycle mutations. | Tests pass; demo passes; phase reviewed. |
+
+**Demo:** create an endpoint, copy its signing secret, edit it, rotate the secret, toggle it inactive/active, and soft-delete it against the real API.
+
+---
+
+## F4 — Events list, detail, and send-event composer
+
+**Goal:** browse events and ingest events from the dashboard.
+**Docs:** Details — Design Specification §6.4; Phase F4; todo.md F4
+
+| # | Task | Detail | Done when |
+|---|------|--------|-----------|
+| ⏸ F4.1 | Event list | Paginated event log with type link, short ID with copy, payload preview, received time; loading, empty, error, and pagination states. | Event list renders real events and navigates to detail. |
+| ⏸ F4.2 | Event detail | Metadata panel with full event ID copy, type, received time; pretty-printed payload with copy; receiver verification callout (`X-Webhook-Event-Id`, signature, `whsec_` prefix, dedupe guidance) and link to deliveries. | Event detail renders payload and verification note for real events. |
+| ⏸ F4.3 | Send-event composer | Inline form with type field, JSON payload editor, sample helper, client validation (type bounds, valid object/array, 1 MiB limit), and inline backend issues. | `202` result shows `event_id`, `delivery_count`, zero-match guidance, and links to the new event and deliveries; queries invalidate. |
+| ⏸ F4.4 | Phase tests and review | Cover payload parsing/validation and composer result/error states. | Tests pass; demo sends an event and opens its detail; phase reviewed. |
+
+**Demo:** send an event from the composer, open its detail, and inspect the payload and delivery links.
+
+---
+
+## F5 — Deliveries list, detail, attempts timeline, manual retry
+
+**Goal:** inspect delivery state and retry failed deliveries.
+**Docs:** Details — Design Specification §6.5; Phase F5; todo.md F5
+
+| # | Task | Detail | Done when |
+|---|------|--------|-----------|
+| ⏸ F5.1 | Deliveries list | Status filter tabs (All, Pending, Retrying, Success, Failed) stored in `?status=`; paginated table with status badge, delivery/event IDs, endpoint ID, attempts `n / 5`, updated time; polling when in flight. | Filtering, pagination, and in-flight polling work against real deliveries. |
+| ⏸ F5.2 | Delivery detail and attempts timeline | Summary metadata, event panel, endpoint panel (graceful when soft-deleted), and newest-first attempts timeline with classification, HTTP status or no-response state, error text, response body, timestamps; poll while in flight; 404 state for missing/foreign deliveries. | Detail renders all states and every attempt field; soft-deleted endpoint shows a calm unavailable note. |
+| ⏸ F5.3 | Manual retry | Retry button only for `failed` deliveries with loading/error handling; success callout links to the new delivery row while the original stays failed. | Retry flow tests pass; retry conflicts and errors surface in an error banner. |
+| ⏸ F5.4 | Phase tests and review | Cover retry flow and attempts rendering. | Tests pass; demo covers a failing endpoint through retry to success; phase reviewed. |
+
+**Demo:** take a receiver offline, inspect failed attempts, retry the failed delivery, and watch the new delivery succeed.
+
+---
+
+## F6 — Polish, accessibility, docs, and final verification
+
+**Goal:** production-quality finish and documentation.
+**Docs:** Details — Design Specification §7–§8; Phase F6; todo.md F6
+
+| # | Task | Detail | Done when |
+|---|------|--------|-----------|
+| ⏸ F6.1 | Responsive and accessibility polish | Check desktop and mobile widths, table/scroll behavior, mobile nav; audit keyboard/focus for dialogs, toggles, forms, focus rings, and reduced-motion handling. | No overflow, focus traps, or contrast failures found at target widths; reduced motion respected. |
+| ⏸ F6.2 | Documentation and evidence | Update existing docs (`Docs/Details.md`, `Docs/Architecture.md`, `Docs/Phase.md`, `Docs/todo.md`) with setup, dev proxy, API base URL, running tests/build, limitations (no login/admin/CORS), and phase evidence; do not add new markdown files. | A reviewer can set up and run the frontend from existing docs; phase evidence recorded. |
+| ⏸ F6.3 | Final verification and review | Run the full frontend suite, typecheck, production build, and acceptance walkthrough. | All checks pass; acceptance walkthrough completed; phase reviewed. |
+
+**Demo:** run typecheck, tests, production build, and the full acceptance walkthrough from the existing docs.
+**Optional later:** deployment notes for serving the built frontend same-origin/proxied to the API (no backend changes in this plan).
+
+---
+
+## Out of scope for these phases
+
+- Registration, login, logout, sessions, `/users` listing.
+- Bootstrap API-key admin screens.
+- Backend changes (CORS middleware, aggregate stats routes, realtime endpoints, event/endpoint filters on delivery lists).
+- Replacing or editing backend v1 milestones/docs beyond adding frontend references.

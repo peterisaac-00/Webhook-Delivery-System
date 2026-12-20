@@ -1,0 +1,15 @@
+node_modules/
+
+# Local environment overrides; commit only .env.example.
+.env
+.env.local
+.env.*.local
+
+# Build output.
+/dist/
+
+# Test coverage.
+/coverage/
+
+# Runtime review artifacts.
+/.impeccable/

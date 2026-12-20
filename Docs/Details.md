@@ -473,3 +473,310 @@
 
     Documentation Compliance
         All implementation must align with the project files; any proposed changes must first be reviewed with me
+
+---
+
+# Webhook Delivery Console — Product Context (v2)
+
+## Platform
+
+web
+
+## Stack
+
+React 19 + TypeScript + Vite, React Router, TanStack Query, hand-written CSS tokens (no UI kit), Vitest + Testing Library. Chosen for the v2 dashboard and approved by the user; dev traffic reaches the API through the Vite `/api` proxy to `http://localhost:3000`.
+
+## Users
+
+Developers and operators of the webhook delivery backend who own endpoints and need to inspect delivery traffic, debug failed deliveries, and manage endpoint configuration from a browser. They already have a user API key (`whk_...`) from `npm run provision` and usually sit at a desk next to the API, logs, or their own receiver code. The backend's bootstrap admin key remains an operator concern outside this first dashboard.
+
+## Product Purpose
+
+Give a human-readable operational surface over the existing v1 webhook delivery API: connect with a user API key, see delivery health, manage endpoints (create, edit, toggle, rotate signing secret once, soft delete), send events, browse events and payloads, inspect deliveries and every attempt, and manually retry failed deliveries. Success means a user can complete those tasks without curl or Postman, and every state matches the backend contract exactly.
+
+## Positioning
+
+A focused dispatch ledger over a real delivery pipeline: raw attempt history, status truth, and endpoint signing-secret handling (shown once) are first-class, not hidden behind marketing charts. The frontend adds no backend features and invents no data.
+
+## Operating Context
+
+- Local development: backend (`PROCESS_ROLE=all npm run dev`) on `http://localhost:3000`, frontend on Vite dev server (`http://localhost:5173`) with `/api` proxied.
+- Deployed backend: Railway public API URL (`https://webhook-delivery-system-production-1685a583.up.railway.app`), configurable with `VITE_API_BASE_URL`; same-origin deployment/proxy recommended because the API sends no CORS headers.
+- Authentication: paste user API key `whk_...`; kept in `sessionStorage` for the browser tab session and sent as `Authorization: Bearer <key>`.
+- Backend error contract: `{ "error": { "code", "message", "details" } }`, with `details.issues` for validation failures.
+- Lists use offset pagination: default `limit=20`, max `100`, ordered `created_at DESC, id DESC`, envelope `{ data, pagination: { limit, offset, total } }`.
+
+## Capabilities and Constraints
+
+Confirmed backend routes used:
+
+- `POST /api/v1/events`, `GET /api/v1/events`, `GET /api/v1/events/:id`
+- `GET /api/v1/endpoints`, `POST /api/v1/endpoints`, `GET /api/v1/endpoints/:id`, `PATCH /api/v1/endpoints/:id`, `DELETE /api/v1/endpoints/:id`, `POST /api/v1/endpoints/:id/rotate-secret`
+- `GET /api/v1/deliveries` (only filter: `status`), `GET /api/v1/deliveries/:id`, `GET /api/v1/deliveries/:id/attempts`, `POST /api/v1/deliveries/:id/retry`
+
+Constraints and known backend limits the UI must respect:
+
+- No registration, login, logout, or `/users` listing in v1/v2 scope; bootstrap API-key administration stays out of this dashboard.
+- Endpoint URLs must be absolute https URLs (plain http only if backend `ALLOW_INSECURE_HTTP=true`), no embedded credentials or fragments, max 2,048 chars; SSRF-blocked targets return `ssrf_blocked`.
+- `event_types`: trimmed, de-duplicated, max 50 entries, each 1–100 chars; empty list means the endpoint subscribes to nothing.
+- Event `type`: trimmed, 1–100 chars, case-sensitive; `payload`: JSON object or array, max 1 MiB body.
+- Signing secret (`whsec_...`) is returned only on create and rotate-secret; never from reads. Show once with copy affordance.
+- Delivery statuses: `pending`, `retrying`, `success`, `failed`; max 5 attempts. Manual retry is only for `failed` deliveries and creates a new delivery row.
+- No realtime feed: poll delivery lists/details while deliveries are `pending` or `retrying`.
+- Attempt response bodies are capped at 4,096 bytes by the backend.
+- `GET /api/v1/deliveries` cannot filter by event or endpoint; show links by ID instead.
+
+## Brand Commitments
+
+Existing product name: Webhook Delivery System. No existing visual assets or brand system; v2 establishes the dashboard's visual system in the design specification below in this file.
+
+## Evidence on Hand
+
+- Backend source and contract: `BackEnd/src/http/`, `BackEnd/src/deliveries/`, `BackEnd/src/endpoints/`.
+- API documentation: `README.md`, `Docs/decisions.md`, `Postman/webhook-delivery-system.postman_collection.json`.
+- Live API: `https://webhook-delivery-system-production-1685a583.up.railway.app`.
+- No production data or real user content is available to the frontend repo; the UI ships with empty states, not invented data.
+
+## Product Principles
+
+1. Show the truth from the API: statuses, attempt history, IDs, and errors map directly to backend records.
+2. Operate first: dense, scannable tables and inline forms; no decorative dashboard filler.
+3. Secrets are shown once and guarded: create/rotate secrets get a deliberate copy moment and a clear warning.
+4. Failures explain themselves: surface `error.message` and field-level issues with a recovery path.
+5. No silent state: poll in-flight deliveries, show loading skeletons, empty states that teach the next action.
+
+## Accessibility & Inclusion
+
+Target WCAG 2.2 AA for the dashboard: keyboard-operable controls, visible focus rings, semantic landmarks, labelled inputs, status not conveyed by color alone (chips include text), dialogs use native `<dialog>` semantics, prefers-reduced-motion respected.
+
+---
+
+# Webhook Delivery Console — Design Specification (F0)
+
+Status: **Approved by owner** (F0 gate passed; F1 started).
+Product truth: `Docs/Details.md` (Product Context above).
+Phase plan: `Docs/Phase.md`.
+
+---
+
+## 1. Direction contract
+
+**THESIS** — An operations dispatch ledger for webhook traffic: every screen shows what was sent, where it went, and what happened next, with real status and attempt history instead of decorative dashboard charts.
+
+**OWN-WORLD** — Cool paper-grey canvas (`#f2f4f7`) under crisp white ledger panels; a deep ink-navy sidebar (`#111a2b`) anchors navigation; warm ember (`#c2410c`) is reserved for primary actions, active navigation, focus, and links; semantic status tokens (emerald, amber, crimson, slate) appear only on real delivery state. Tables are dense with 1 px hairlines and no outer card shadows beyond a restrained panel edge; IDs, timestamps in tables, and JSON use a data mono face.
+
+**STORY** — The operator connects with a user API key, reads delivery health at a glance, manages endpoints (including one-time signing secrets), sends a test event, and investigates or retries deliveries attempt by attempt.
+
+**FIRST VIEWPORT** — Persistent 248 px ink-navy sidebar with brand mark and four nav items (Overview, Endpoints, Events, Deliveries); main canvas opens with the "Overview" heading plus two actions ("Send event" primary, "New endpoint" secondary), then a two-column operational grid: Recent deliveries ledger table (left, wider) and Delivery health panel with a stacked status bar, status counts, and workspace totals (right).
+
+**FORM** — Operate mode, code-led. Owner-selected direction: `seed: none (pinned)` — "Dispatch ledger", "Sidebar + dense tables", "Calm, precise ops tool". No concept roll or comp round was run; this surface uses the owner-pinned direction.
+
+**FINISH** — "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance." For this repository, the durable design record lives in this file (`Docs/Details.md`), and all markdown stays inside `Docs/`.
+
+---
+
+## 2. Physical scene
+
+A developer at a desk in daylight, browser open beside their editor, logs, or receiver code, scanning delivery traffic and debugging a failed webhook. Light theme is the default because the scene is daytime desk work; the ink sidebar gives strong wayfinding without turning the whole screen into a dark terminal costume.
+
+---
+
+## 3. Design tokens
+
+### 3.1 Color
+
+| Token | Value | Role |
+|-------|-------|------|
+| `--ink-950` | `#0d1320` | Dialog backdrop base |
+| `--ink-900` | `#111a2b` | Sidebar background |
+| `--ink-800` | `#18233a` | Sidebar cards / elevated dark surfaces |
+| `--sidebar-text` | `#e9eef7` | Sidebar primary text |
+| `--sidebar-muted` | `#93a3bd` | Sidebar secondary text |
+| `--sidebar-border` | `rgba(255,255,255,0.08)` | Sidebar dividers |
+| `--canvas` | `#f2f4f7` | Main page background |
+| `--surface` | `#ffffff` | Panels, inputs, dialogs |
+| `--surface-2` | `#f8fafc` | Table headers, subtle fills |
+| `--border` | `#dce2eb` | Panel and table hairlines |
+| `--border-strong` | `#c3ccda` | Input borders, stronger dividers |
+| `--text` | `#172033` | Primary text |
+| `--text-2` | `#445067` | Secondary text |
+| `--text-3` | `#5f6c82` | Muted labels and metadata (≥ 4.5:1 on white) |
+| `--accent` | `#c2410c` | Primary buttons, active nav, links, focus ring |
+| `--accent-hover` | `#9a3412` | Primary button hover |
+| `--accent-soft` | `#fff2e9` | Active nav tint, selection |
+| `--accent-border` | `#f6c9ad` | Accent-tinted borders |
+
+Semantic status colors (used for badges, health bar segments, attempt classification):
+
+| State | Text | Background | Border |
+|-------|------|------------|--------|
+| Success | `#0b7355` | `#e7f6f0` | `#b8e2d2` |
+| Retrying / Retryable | `#9a5a07` | `#fdf3df` | `#f0d59a` |
+| Failed / Terminal | `#b3261e` | `#fdecea` | `#f3c1bc` |
+| Pending | `#45536b` | `#edf0f5` | `#cfd7e3` |
+
+Color strategy: **Restrained** — tinted neutrals plus one ember accent. Status colors are never decorative and always paired with a text label and dot. No gradient text, no glass/blur decoration, no one-sided accent bars.
+
+### 3.2 Typography
+
+- Sans: `"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif`
+- Mono (IDs, JSON, payload previews, response bodies, URLs): `"Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace`
+- Base body: 15 px / 1.5; tables and compact UI 14 px; labels and badges 12–13 px.
+- Scale: page title 24 px / 700 / tracking −0.02em; panel title 15 px / 700; section/empty title 16 px / 650; body 14–15 px; micro labels 12 px / 600 uppercase tracking 0.06em only for table column headers and field labels.
+- Numerals: tabular (`font-variant-numeric: tabular-nums`) for counts, attempts, timestamps.
+- No display font pairing; product UI uses one workhorse sans plus mono for machine data.
+
+### 3.3 Spacing, shape, elevation
+
+- Spacing base 4 px; common steps 4, 8, 10, 12, 14, 16, 20, 24, 32, 40.
+- Radii: inputs/buttons 8 px (small 7 px), panels 14 px, dialogs 16 px, connect card 18 px, pills/chips 999 px.
+- Panel elevation: 1 px `--border` plus `0 1px 2px rgba(16,24,40,0.05)`; dialogs: `0 12px 32px -8px rgba(16,24,40,0.18), 0 2px 6px rgba(16,24,40,0.06)`. No hard-offset shadows, no colored halos.
+- Content max-width 1440 px, side padding `clamp(16px, 3vw, 40px)`, bottom padding 56 px.
+
+### 3.4 Motion
+
+- Transitions 150–200 ms ease-out on color, border, background, and dialog entrance; button active nudges 1 px.
+- State motion only: pulsing dot on `pending`/`retrying` badges, spinner inside loading buttons and link-less async actions, dialog fade/scale-in.
+- No page-load choreography, no decorative animation. `prefers-reduced-motion: reduce` disables pulses, spins (slows/stops), and transitions.
+
+### 3.5 Browser surfaces
+
+- `::selection` uses accent tint with ink text; `caret-color: var(--accent)`; themed thin scrollbars via `scrollbar-color`; global `:focus-visible` 2 px accent outline with 2 px offset; light focus ring on dark sidebar.
+
+---
+
+## 4. Layout and navigation
+
+### 4.1 Application shell (authenticated)
+
+- Desktop (`>= 960px`): CSS grid `248px minmax(0, 1fr)`. Sticky full-height ink sidebar with:
+  - brand: ember rounded mark with activity-line icon + "Webhook Delivery" / "Console" wordmark;
+  - primary nav: Overview (`/`), Endpoints (`/endpoints`), Events (`/events`), Deliveries (`/deliveries`);
+  - active nav: `rgba(194,65,12,0.16)` tinted rounded row with warm icon/text;
+  - sidebar footer: connection card (green status dot, "Connected", API target host or `/api` proxy label) and "Disconnect key" ghost button.
+- Main: `<main id="main-content">` with a skip link before the sidebar; page content inside `.content`.
+- Mobile (`< 960px`): sidebar becomes a sticky top bar: brand + compact Disconnect button on the first row, horizontally scrollable nav row below; sidebar footer hidden; content padding reduced; tables scroll horizontally inside a bordered wrap.
+- 404 route inside the layout; unknown paths outside auth redirect to `/connect`.
+
+### 4.2 Page structure
+
+Every page: `PageHeader` (h1 + one-line description + action buttons on the right, wrapping on mobile), optional inline create/edit panel, then the main panel. Headings always have more space above than below (24 px page-header bottom margin, panel title padding 16–20 px).
+
+---
+
+## 5. Component vocabulary
+
+| Component | Spec |
+|-----------|------|
+| Button | Height 36 px (md) / 30 px (sm), radius 8/7 px, gap 8 px, 14/13 px semibold; variants: primary ember fill white text, secondary white with strong border, ghost transparent, danger crimson fill; disabled opacity 0.55; loading shows animated spinner and disables. Links styled as buttons use the same classes. |
+| Icon button | 32×32 px, radius 7 px, 1 px transparent border; hover tint; danger hover crimson tint; used for row actions, copy-compact, dialog close. All have `aria-label` + `title`. |
+| Field | Label 13 px semibold `--text-2`; input/textarea 38 px min-height, radius 8 px, 1 px `--border-strong`; focus accent border + 3 px soft ring; error border crimson + 13 px message below; hint text 12.5 px `--text-3`; textarea mono 13 px / 1.55 for JSON; invalid state sets `aria-invalid`. |
+| Toggle | 36×20 px track, 16 px knob, off neutral / on ember; `role="switch"`, `aria-checked`, visible text label beside it (Active/Inactive). |
+| Panel | White surface, 1 px border, 14 px radius, compact shadow; header with title + optional description and action; flush variant for tables/lists; body padding 18–20 px. |
+| Table | 14 px rows, 12 px uppercase column headers on `--surface-2`, 12–14 px cell padding, row hover tint, 1 px row dividers, last row no divider; horizontal scroll wrap on narrow screens; row links underlined on hover/focus; IDs rendered as short mono links + compact copy button; timestamps as relative text with full datetime in `title`. |
+| Status badge | Pill, 12 px semibold, tinted background + border, 6 px dot + text label; live `pending`/`retrying` dots pulse. Attempt classification uses the same pill vocabulary. |
+| Chip | Event-type pill, 12 px, neutral surface-2 fill, 1 px border, max 3 visible + "+N" overflow chip with full list tooltip. |
+| Callout | Tinted row with leading icon and 1 px border: success (emerald), info (slate/blue-neutral), warning (amber). Used for send-event result, retry result, receiver verification note. No toasts. |
+| Error banner | Crimson-tinted full-border panel with leading warning icon, bold title, message line (includes backend `details.issues`), optional retry button. `role="alert"`. |
+| Empty state | Centered icon tile, title, one teaching sentence, optional primary action. No illustrations. |
+| Skeleton | Neutral shimmer blocks (1.4 s) used for loading tables/panels; no centered spinners inside content areas. |
+| Dialog | Native `<dialog>` (backdrop click + Escape close), max width 480 px, radius 16 px, header with title and close icon, description, body, right-aligned actions. Reserved for one-time secrets and destructive confirmations. |
+| Copy button | Ghost sm with copy/check icon for full labels; 24 px icon-only for compact table/ID use; `aria-live` status announces "Copied to clipboard". Clipboard write failure does not claim success. |
+| Pagination | Row below tables: "Showing X–Y of Z" left, Previous/Next buttons right, disabled at ends; hidden when total is 0. |
+
+---
+
+## 6. Screen specifications
+
+### 6.1 Connect (`/connect`)
+
+- Standalone canvas-centered card, max 460 px, white surface, 18 px radius, raised shadow; brand mark + name at top.
+- Title "Connect to your workspace"; explanation references `npm run provision` and the `whk_` prefix.
+- Password-style input with key icon, show/hide eye action, placeholder `whk_...`, no autocomplete, autoFocus; hint says key is kept in this tab's session and sent as `Authorization: Bearer`.
+- Full-width primary "Connect" button with "Checking key…" loading state; validates via `GET /api/v1/endpoints?limit=1`.
+- Errors: `401` → "That API key was not accepted. Check the key and try again."; `403` → bootstrap-key explanation; network/other → API message; all shown in an ErrorBanner above the form.
+- Footer shows current API target and a note about the Vite `/api` proxy / `VITE_API_BASE_URL`.
+- If already connected, redirects to the originally requested route or `/`.
+
+### 6.2 Overview (`/`)
+
+- Header with "Send event" (→ `/events?new=1`) and "New endpoint" (→ `/endpoints?new=1`).
+- Left column: Recent deliveries panel (last 7; status, delivery short ID + event short ID, attempts `n / 5`, updated) and Recent events panel (last 5; type, payload preview, relative time). Each has "View all".
+- Right column: Delivery health panel — stacked proportion bar of actual status counts, legend rows linking to `/deliveries?status=<status>` with badge + count, total deliveries line; Workspace panel — endpoints total, events total, deliveries total rows + note that counts come from pagination totals.
+- Stats fetched as five `limit=1` delivery queries (all + four statuses); polls every 5 s while pending/retrying; recent deliveries polls every 4 s while any in flight; endpoints/events totals loaded without polling.
+- Loading skeletons per panel; per-panel error banners with retry; empty states with next-step actions.
+
+### 6.3 Endpoints (`/endpoints`)
+
+- Header action toggles an inline "New endpoint" panel. Create form: URL, comma-separated event types, active toggle; client validation mirrors backend URL/event-type bounds; server errors shown as banner + field messages (including `ssrf_blocked` message).
+- On create success: form closes, list refreshes, one-time signing-secret dialog opens with secret code block, copy button, warning "Copy this now. It is shown once and cannot be retrieved later.", Done button.
+- Table: URL (monospace, truncated with tooltip), event-type chips, Active/Inactive toggle switch (PATCH `is_active`), updated time, icon actions Edit / Rotate secret / Delete.
+- Edit opens an in-place form row with URL, event types, active; Save/Cancel; invalidates list on success.
+- Rotate secret opens confirmation dialog explaining immediate replacement; on confirm, secret dialog shows the new secret once.
+- Delete opens danger confirmation dialog explaining immediate stop and retained history; success removes row from list and steps back a page if it was the last row on a non-first page.
+- Pagination 20 per page; loading skeleton, empty state, error retry.
+
+### 6.4 Events (`/events`, `/events/:id`)
+
+- Header action toggles inline "Send an event" panel. Form: type input (1–100 chars), JSON payload textarea with mono font, "Use sample" link filling sample type/payload when empty, hint about raw-byte signing and 1 MiB cap; client validation for type, valid JSON, object/array; server issues mapped to fields + banner.
+- On `202`: success callout shows event ID with copy, delivery count, explanatory note when count is `0`, and links "Open event" / "View deliveries". Events, deliveries, and delivery-stats queries invalidate.
+- Event log table: type (link), short ID + copy, payload preview (trimmed, tooltip full), received time; pagination.
+- Event detail page: back link, mono type heading, metadata panel (full event ID + copy, type, received absolute time), Payload panel with copy JSON and pretty-printed block, and receiver verification callout (`X-Webhook-Event-Id`, signature, `whsec_` prefix, dedupe guidance) with link to deliveries.
+
+### 6.5 Deliveries (`/deliveries`, `/deliveries/:id`)
+
+- Status filter tabs (All, Pending, Retrying, Success, Failed) with `aria-pressed`; filter stored in URL `?status=`; changing filter resets pagination.
+- Table: status badge, delivery short ID + copy (link to detail), event short ID (link), endpoint short ID, attempts `n / 5`, updated time; pagination.
+- Poll every 3 s while the selected filter or any row is pending/retrying. Empty state differs for filtered vs unfiltered; filtered empty offers "Clear filter".
+- Detail page: back link, title "Delivery" + status badge, contextual description (auto-refresh while in flight), primary "Retry delivery" button only when `failed` (direct action with loading state — no confirmation because it creates a new row and preserves the original).
+- Retry result: success callout with link to new delivery ID, noting the original remains for audit; conflict/other errors shown in an error banner.
+- Left: Attempts timeline (newest first): attempt number + classification badge + relative time; "HTTP nnn" or "No HTTP response"; error text when present; response body in scrollable pre (only when body is non-null, styled "(empty)" for empty string). Empty state explains queued work and polling. Poll attempts with the delivery every 2.5 s while in flight.
+- Right: Summary meta rows (delivery ID copy, event link + copy, endpoint ID, attempts n/5, created, updated); Event panel (type link, relative time, pretty payload max-height 220 px, errors handled); Endpoint panel (URL, Active/Inactive text; a `404` from soft-deleted endpoints shows a calm "deleted or unavailable" note instead of an error).
+- Missing/foreign delivery renders a 404 empty state with link back.
+
+### 6.6 Not found
+
+- Panel with empty state icon, "This route does not exist", action back to overview.
+
+---
+
+## 7. States and feedback rules
+
+- Every data surface has loading (skeleton), empty (teaching + action), error (banner + retry), and real-content states.
+- Every interactive control has default, hover, focus-visible, active, and disabled states; async buttons add loading.
+- Errors name the problem and recovery in product language; backend validation issues are appended to the message and mapped onto matching fields (`url`, `event_types`, `type`, `payload`).
+- Success feedback is inline (callouts/secret dialogs/list refresh), not transient toasts.
+- Secret values are only rendered inside the one-time dialog; never placed in list rows, URLs, or logs.
+
+## 8. Accessibility
+
+- WCAG 2.2 AA target: body text and placeholders ≥ 4.5:1, large text/icons ≥ 3:1.
+- Semantic landmarks (`aside`, `nav`, `main`), skip link, one `h1` per page, labelled form controls, `aria-describedby` for hints/errors, `aria-invalid` on invalid fields.
+- Native `<dialog>` with `aria-labelledby`, Escape/backdrop close; `role="alert"` for error banners; `aria-live` for copy confirmations.
+- Status never conveyed by color alone (dot + text label). Live status also has pulse animation, disabled under reduced motion.
+- Keyboard reachability for all controls; focus-visible rings on light and dark surfaces; tables keep logical header order and scroll without trapping focus.
+
+## 9. Technical decisions resolved in F0
+
+| Topic | Resolution |
+|-------|------------|
+| Stack | React 19 + TypeScript 7 + Vite 8, React Router 7, TanStack Query 5, lucide-react icons, hand-written CSS tokens; Vitest 5 + Testing Library. Versions pinned in `FrontEnd/package.json`. |
+| API coverage | All 13 user routes used by the dashboard (endpoints 6, events 3, deliveries 4). The 3 bootstrap `/api-keys` routes are excluded. |
+| API base | Relative `/api` by default; Vite dev proxy target `http://localhost:3000` (overridable via `VITE_API_PROXY_TARGET`). Optional absolute `VITE_API_BASE_URL` for builds whose backend allows CORS (not required, no CORS changes in backend). |
+| Key storage | `sessionStorage` key `wds.dashboard.apiKey`; global `401` event clears session/cache and returns to `/connect`; connect validates against list endpoints before storing. |
+| Error parsing | D18 envelope `{ error: { code, message, details } }`; `details.issues` extracted to field issues; network failures become `ApiError` with `network_error` code; status `403` gets a dedicated connect message. |
+| Polling | Overview stats 5 s (in flight), recent deliveries 4 s (in flight), deliveries list 3 s (in flight), delivery detail + attempts 2.5 s (in flight); TanStack Query `refetchInterval` stops when terminal. |
+| Dialogs | Only for signing-secret reveal and rotate/delete confirmations; create/edit/send forms are inline panels/rows. |
+| Secret handling | Shown only on create/rotate response, `break-all` mono block, copy button, "shown once" warning; dismissed state drops the value from component state. |
+| Pagination | Backend offset pagination, 20 per page (`limit=20`); `keepPreviousData` retains prior rows during page fetch; deleting last row on a page steps back one page. |
+| Styling approach | Single hand-written stylesheet with CSS custom properties; no Tailwind/UI kit; system sans + mono stacks (no network font dependency). |
+| Admin API keys | Excluded from UI (bootstrap-only, requires user UUID; no `/users` list route). |
+| IDs/links | Short 8-char IDs displayed with full UUID in title/copy; event detail link on event IDs; endpoint IDs display as short mono text on delivery detail (no endpoint detail route in UI). |
+
+## 10. F0 review checklist
+
+- [x] Direction ("Dispatch ledger", sidebar + dense tables, calm precise ops tool) matches intent.
+- [x] Palette, typography, spacing, and component vocabulary approved.
+- [x] Screen behaviors, states, and polling choices approved.
+- [x] Technical decisions in §9 approved.
+- [x] No additional design references or anti-references were added; owner approved as written before F1 started.
