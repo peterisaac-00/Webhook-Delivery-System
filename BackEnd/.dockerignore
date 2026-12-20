@@ -1,0 +1,19 @@
+node_modules
+dist
+coverage
+tests
+
+# Local environment overrides are supplied by the platform, never baked in.
+.env
+.env.*
+
+# Generated Prisma Client is rebuilt by `npm run build`.
+src/generated
+
+# Repository and editor metadata.
+.git
+.gitignore
+.vscode
+.idea
+
+*.md

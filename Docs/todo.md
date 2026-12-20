@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M6 — Validation and Delivery (in progress); M6.2 complete; next: M6.3 — Deploy
+## Current milestone: M6 — Validation and Delivery (in progress); M6.2 complete; next: M6.3 — Deploy (artifacts ready; awaiting public deploy)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -37,6 +37,7 @@
 | M5 | M5.5 — Hardening tests | ✅ Done | 2026-12-19 |
 | M6 | M6.1 — Complete the test suite | ✅ Done | 2026-12-19 |
 | M6 | M6.2 — k6 load test | ✅ Done | 2026-12-19 |
+| M6 | M6.3 — Deploy | 🔶 In progress | — |
 
 ---
 
@@ -2665,3 +2666,76 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Load data | The load schema and Redis index are separate from the development stack; the harness leaves its provisioned load user/events/deliveries in the load schema for inspection |
 | Cleanup after verification | Shut down the harness via the control endpoint; PostgreSQL and Redis Compose services remain running for later milestones |
 | Next task | M6.3 — Deploy. |
+
+---
+
+## M6.3 — Deploy
+
+*Goal:* Deploy the production image to Railway with managed PostgreSQL and Redis, apply migrations and secrets through a documented manual runbook, and prove the public HTTPS URL works end to end.
+
+*Done when:* Public URL works end-to-end. *(Status: artifacts and runbook ready; awaiting manual Railway deploy and public-URL verification.)*
+
+### Deliverables
+
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | Production Docker image | Multi-stage `node:24.23.0-alpine` image (D35): `deps` (installs OpenSSL for the Prisma CLI on Alpine) → `build` (placeholder `DATABASE_URL` for `prisma generate`, runs `npm run build`) → `prod-deps` (`npm ci --omit=dev`) → `runtime` (`USER node`, `NODE_ENV=production`, `EXPOSE 3000`, `CMD ["node","dist/main.js"]`). The same image runs both roles through `PROCESS_ROLE` (D36); Prisma CLI stays out of the runtime stage | `BackEnd/Dockerfile`, `BackEnd/.dockerignore` |
+| 2 | Production-like Compose stack | Separate `api` and `worker` services from the production image, `postgres:16.16-alpine`, password-protected `redis:7.4.12-alpine` with AOF, one-off `migrate` service built from the Dockerfile `build` stage running `npm run migrate`, healthchecks, `service_completed_successfully` dependency, only the API port published, named volumes, gitignored `.env.prod` template | `Infra/docker-compose.prod.yml`, `Infra/.env.prod.example`, `Infra/.gitignore` |
+| 3 | Public-URL smoke test | Dependency-free Node 24 ESM script (built-in `fetch`/`crypto`): requires HTTPS by default (D30), creates its own webhook.site token, creates a temporary endpoint for a unique `deploy.smoke.<random>` event type, ingests a raw-spacing payload, asserts `delivery_count = 1`, waits for a successful delivery and HTTP 200 attempt 1, verifies webhook.site received `POST` `application/json` with byte-exact payload, event ID header, fresh timestamp, and a valid HMAC-SHA256 signature, then soft-deletes the endpoint unless `--keep` | `scripts/deploy-smoke.mjs` |
+| 4 | Deployment runbook | Chosen host rationale/topology, production contract, prerequisites, secret generation, manual Railway steps (project, Postgres + TCP proxy, migrations, provisioning, `api` and `worker` services, TCP healthcheck, public domain, smoke test, evidence), service-variable table, local production-Compose verification, self-hosted fallback, repeatable migrations, secret rotation, rollback, monitoring limits, troubleshooting, and M6.3 evidence checklist | `Docs/deployment.md` |
+| 5 | Decision and milestone record | D23 updated with the selected target and deployment contract; Phase/todo status set to in progress pending public verification; production stack linked from the Infra README | `Docs/decisions.md`, `Docs/Phase.md`, `Docs/todo.md`, `Infra/README.md` |
+
+### Deployment contract
+
+| Item | Behavior |
+|------|----------|
+| Host | Railway, deployed manually from the dashboard; configuration as code is deprecated for new services, so no `railway.toml`/`railway.json` was added |
+| Services | `api` (`PROCESS_ROLE=api`, public HTTPS domain) and `worker` (`PROCESS_ROLE=worker`, no domain) from the same `BackEnd` root directory and Dockerfile |
+| Databases | Railway-managed PostgreSQL and Redis, referenced over the private network with `${{Postgres.DATABASE_URL}}` and `${{Redis.REDIS_URL}}` (no public runtime access) |
+| Healthcheck | No unauthenticated health route was added (out of v1 scope). `api` uses a Railway TCP healthcheck on the injected port; startup already validates config and connects to PostgreSQL/Redis before listening. `worker` has no listening port and no healthcheck |
+| Migrations | `npm run migrate` (`prisma migrate deploy`) from `BackEnd/` on the operator machine against the Postgres public TCP proxy `DATABASE_PUBLIC_URL`, because the runtime image has no Prisma CLI (D35/D37); Compose automates the same step with the `migrate` service |
+| Provisioning | `npm run provision -- --email <email>` locally against `DATABASE_PUBLIC_URL` (or `node dist/cli/provision.js` in the Compose API container) prints the first `whk_` key once |
+| Secrets | `SECRET_ENCRYPTION_KEY` (standard base64 of exactly 32 bytes) and `BOOTSTRAP_API_KEY` (≥ 32 chars) set on both services as Railway variables; never committed. `ALLOW_INSECURE_HTTP=false`; `PORT` is Railway-injected; `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30` covers graceful shutdown (M5.3) |
+| Inbound/outbound TLS | Railway terminates inbound TLS at its proxy (D30); outbound endpoint URLs stay HTTPS-only |
+| Rollback | Railway deployment rollback/redeploy to the previous active build for both services; migrations are forward-only and are not reversed by an app rollback |
+| Verification | `node scripts/deploy-smoke.mjs --base-url https://<domain> --api-key whk_...` must print `SMOKE TEST PASSED` and exit `0`; M6.3 is only ✅ after that public-URL run is recorded |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Production image build config | Reviewed Dockerfile stages, base image tag (`node:24.23.0-alpine` confirmed present via `docker manifest inspect`), production-only runtime dependencies, non-root user, placeholder `DATABASE_URL` for `prisma generate`, and compiled `dist` import resolution against production dependencies | ✅ Static review passed |
+| Local type-check/build | `npm run build` in `BackEnd/` with a placeholder `DATABASE_URL` | ✅ Prisma generate + `tsc` passed; compiled imports resolve to production dependencies only |
+| Compose file validity | `docker compose -f Infra/docker-compose.prod.yml config` with test values for all secrets | ✅ Valid normalized config; only API port published; `migrate` gated with `service_completed_successfully` |
+| Smoke script syntax and argument checks | `node --check scripts/deploy-smoke.mjs`; `--help`; invalid/missing options; HTTP base URL rejected without `--allow-http` | ✅ Passed |
+| Smoke script end-to-end logic | Ran against a temporary mock API that created an endpoint, ingested an event, recorded a successful delivery/attempt, and delivered the byte-exact payload with HMAC headers to a real webhook.site token; the script verified receipt, headers, raw payload, and signature and soft-deleted the endpoint | ✅ `SMOKE TEST PASSED` (exit `0`) |
+| Production image build and Compose stack | `docker build` / `docker compose -f Infra/docker-compose.prod.yml --env-file .env.prod up -d --build`, migrate, provision, local smoke | ⏳ Pending — Docker CLI was present but the Docker engine was not running in the authoring session; commands are in `Docs/deployment.md` |
+| Public URL works end-to-end | Manual Railway deploy per `Docs/deployment.md`, then `node scripts/deploy-smoke.mjs --base-url https://<domain> --api-key whk_...` | ⏳ Pending user deploy; record public URL, commit, UTC date, and smoke output here when verified |
+
+### Commands
+
+| Step | Command (from repo root unless noted) |
+|------|---------------------------------------|
+| Build production image | `docker build -t webhook-delivery-system:m6-3 ./BackEnd` |
+| Check smoke script | `node --check scripts/deploy-smoke.mjs`; `node scripts/deploy-smoke.mjs --help` |
+| Validate production Compose | `$env:SECRET_ENCRYPTION_KEY="..."; $env:BOOTSTRAP_API_KEY="..."; $env:POSTGRES_PASSWORD="..."; $env:REDIS_PASSWORD="..."; docker compose -f Infra/docker-compose.prod.yml config` |
+| Start production Compose | `cd Infra; Copy-Item .env.prod.example .env.prod; docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build` |
+| Provision in Compose | `docker compose -f docker-compose.prod.yml --env-file .env.prod exec api node dist/cli/provision.js --email owner@example.com --name "Owner"` |
+| Smoke local Compose | `node scripts/deploy-smoke.mjs --base-url http://localhost:3000 --api-key whk_... --allow-http` |
+| Apply Railway migrations | From `BackEnd/`: `$env:DATABASE_URL="<Postgres DATABASE_PUBLIC_URL>"; npm run migrate` |
+| Provision Railway user | From `BackEnd/`: `$env:DATABASE_URL="<Postgres DATABASE_PUBLIC_URL>"; $env:BOOTSTRAP_API_KEY="..."; npm run provision -- --email owner@example.com --name "Owner"` |
+| Smoke public URL | `node scripts/deploy-smoke.mjs --base-url https://<api-public-domain> --api-key whk_...` |
+| Stop local prod Compose | `docker compose -f Infra/docker-compose.prod.yml --env-file Infra/.env.prod down` (add `-v` only to wipe volumes) |
+
+### Notes
+
+| Topic | Note |
+|------|------|
+| Host choice | Railway was selected for managed PostgreSQL/Redis, private service networking, automatic HTTPS domains, GitHub + Dockerfile builds, and a manual dashboard flow that matches the owner's preference to run the deploy themselves |
+| Why migrations are external | The runtime stage intentionally omits devDependencies, and the Prisma CLI is a devDependency (D35/D37). Migrations therefore run with `npm run migrate` from an operator machine against Postgres `DATABASE_PUBLIC_URL` (TCP proxy temporarily enabled), or in the Compose `migrate` service built from the `build` stage |
+| No app code changes | M6.3 adds the Dockerfile, `.dockerignore`, production Compose stack, smoke script, and documentation only; `BackEnd/src`, Prisma schema/migrations, `package.json`, and `package-lock.json` are unchanged |
+| Smoke test design | The script uses no third-party packages or npm script (D37-safe), requires HTTPS by default so it matches the production transport policy (D30), creates its own receiver token, and cleans up by soft-deleting the temporary endpoint |
+| Railway draining window | Railway sends `SIGTERM` then `SIGKILL` after `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` (default `0`); setting `30` lets the M5.3 graceful shutdown finish in-flight work during deploys/restarts |
+| Docker availability | The authoring environment had the Docker CLI and `desktop-linux` context but the Docker engine/desktop was not running, so the image build and production-Compose run were not executed here. They remain explicit verification steps before or alongside the Railway deploy; the mock-API smoke run covered the script's end-to-end logic and real webhook.site/HMAC verification |
+| Public verification pending | M6.3 stays 🔶 In progress until the manual Railway deploy produces a working public URL and the smoke test output is recorded above |
+| Next task | Complete the manual Railway deploy in `Docs/deployment.md`, record the public URL and smoke output in the acceptance table, mark M6.3 ✅ in `Docs/todo.md` and `Docs/Phase.md`, then start M6.4 — README. |

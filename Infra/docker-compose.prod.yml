@@ -1,0 +1,109 @@
+# Production-like single-host stack (M6.3).
+#
+# Runs the same image as the Railway deployment: PostgreSQL 16, Redis 7, the
+# API, the worker, and a one-off Prisma migration service. It exists so the
+# production image and migration path can be verified locally, and it is the
+# fallback deployment for a Docker host.
+#
+#   Copy-Item .env.prod.example .env.prod   # fill in every value
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#
+# Only the API port is published. PostgreSQL and Redis stay on the private
+# Compose network. See Docs/deployment.md for the full runbook.
+
+name: webhook-delivery-system-prod
+
+x-app-environment: &app-environment
+  NODE_ENV: production
+  DATABASE_URL: postgresql://${POSTGRES_USER:-webhook}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-webhook}?schema=public
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.prod}@redis:6379/0
+  SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?set SECRET_ENCRYPTION_KEY in .env.prod}
+  BOOTSTRAP_API_KEY: ${BOOTSTRAP_API_KEY:?set BOOTSTRAP_API_KEY in .env.prod}
+  ALLOW_INSECURE_HTTP: ${ALLOW_INSECURE_HTTP:-false}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+
+x-app: &app
+  build:
+    context: ../BackEnd
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:16.16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-webhook}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+      POSTGRES_DB: ${POSTGRES_DB:-webhook}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7.4.12-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.prod}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env.prod}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # One-off migration runner built from the image's `build` stage, which keeps
+  # the Prisma CLI. The runtime image intentionally omits dev dependencies.
+  migrate:
+    build:
+      context: ../BackEnd
+      dockerfile: Dockerfile
+      target: build
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-webhook}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}@postgres:5432/${POSTGRES_DB:-webhook}?schema=public
+    command: ["npm", "run", "migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-environment
+      PROCESS_ROLE: api
+      PORT: "3000"
+    ports:
+      - "${API_PORT:-3000}:3000"
+
+  worker:
+    <<: *app
+    environment:
+      <<: *app-environment
+      PROCESS_ROLE: worker
+
+volumes:
+  postgres_data:
+    name: webhook_delivery_prod_postgres_data
+  redis_data:
+    name: webhook_delivery_prod_redis_data

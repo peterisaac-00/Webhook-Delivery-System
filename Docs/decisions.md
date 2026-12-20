@@ -325,11 +325,15 @@
         Slightly slower suite is acceptable
 
     D23 : Deployment
-        Defer the target to M6
-        Choose a Docker-friendly host that runs the API, worker, PostgreSQL, and Redis
-        Document secrets and migration steps in the README
-        Avoids locking the plan before the demo
-        The Compose stack remains the deployment contract
+        Chosen target: Railway, deployed manually from the dashboard
+        One production image (BackEnd/Dockerfile) runs both roles from D36 as two Railway services: PROCESS_ROLE=api with a public HTTPS domain and PROCESS_ROLE=worker with no domain
+        PostgreSQL and Redis are Railway-managed services reached over the project private network; inbound TLS terminates at the Railway proxy (D30) and ALLOW_INSECURE_HTTP stays false
+        Migrations and first-user provisioning run outside the runtime image from an operator machine with the Prisma CLI against the Postgres public TCP proxy URL (DATABASE_PUBLIC_URL), because the runtime image omits devDependencies (D35, D37)
+        SECRET_ENCRYPTION_KEY and BOOTSTRAP_API_KEY are Railway service variables shared by both roles and are never committed
+        Railway-managed PostgreSQL and Redis engine versions are platform-managed; the D35 pins for Node 24.23.0, PostgreSQL 16.16, and Redis 7.4.12 apply to the Dockerfile and the Compose images
+        The Compose stack remains the deployment contract and the local production-image verification path through Infra/docker-compose.prod.yml, which also serves as the self-hosted fallback
+        Runbook and manual steps live in Docs/deployment.md
+        M6.3 is complete only when the public Railway URL passes the end-to-end smoke test
 
     D32 : Worker concurrency
         WORKER_CONCURRENCY controls BullMQ worker concurrency

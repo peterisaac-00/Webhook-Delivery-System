@@ -1,2 +1,5 @@
 # Local overrides for Docker Compose; commit only .env.example.
 .env
+
+# Production-like stack secrets (docker-compose.prod.yml).
+.env.prod

@@ -62,3 +62,12 @@ Integration tests (D22) connect to these real services rather than mocks.
 
 Redis runs with AOF persistence (`--appendonly yes`) so queued jobs survive a
 container restart during local development.
+
+## Production-like stack
+
+`docker-compose.prod.yml` runs the production image (`BackEnd/Dockerfile`) as
+separate `api` and `worker` services plus PostgreSQL, password-protected Redis,
+and a one-off migration service. It is used to verify the production image
+locally and as the self-hosted fallback. Copy `.env.prod.example` to `.env.prod`
+(ignored by git) and follow `Docs/deployment.md` for the full runbook, the
+Railway manual deploy, secrets, migrations, and the smoke test.
