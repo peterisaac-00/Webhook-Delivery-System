@@ -129,7 +129,7 @@ This plan is organized as vertical slices, not layers. Each milestone ends with 
 | ✅ M6.1 | Complete the test suite | Finish unit, integration, API, retry, failure, and security coverage; add one command to run it all. | Every suite is green. |
 | ✅ M6.2 | k6 load test | Cover ingestion and queue drain; record throughput, p95/p99 latency, and error rate. v1 defines no numeric k6 thresholds and no numeric pass/fail gate. | Report is committed with environment details. |
 | 🔶 M6.3 | Deploy | Choose Railway as the Docker-friendly host; run the same image as `api` and `worker` services with Railway PostgreSQL and Redis, apply migrations and secrets, and document the runbook. | Public URL works end-to-end (artifacts and runbook ready; awaiting manual Railway deploy and smoke verification). |
-| M6.4 | README | Include architecture diagram, trade-offs (at-least-once, HMAC, backoff, sweeper vs outbox), runbook, load metrics, and demo link. | A reviewer can understand and run the project. |
+| ✅ M6.4 | README | Include architecture diagram, trade-offs (at-least-once, HMAC, backoff, sweeper vs outbox), runbook, load metrics, and demo link. | A reviewer can understand and run the project. |
 | M6.5 | Demo video | Record 60 seconds: delivery, receiver offline, retries, `failed`, manual retry success. | Video is linked from the README. |
 | M6.6 | Acceptance audit | Walk Details §11, confirm scope, and list residual gaps honestly. | Pass/fail evidence is recorded. |
 
