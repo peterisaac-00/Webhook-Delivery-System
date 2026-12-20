@@ -165,6 +165,12 @@ describe("connect flow", () => {
 
   it("restores a stored key on load and disconnects back to the connect screen", async () => {
     const user = userEvent.setup();
+    mockFetch(
+      jsonResponse({
+        data: [],
+        pagination: { limit: 1, offset: 0, total: 0 },
+      }),
+    );
     setStoredApiKey("whk_saved");
     renderApp("/");
 

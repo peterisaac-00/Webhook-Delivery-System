@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: v2 frontend F1 verified (local-stack demo passed), awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
+## Current milestone: v2 frontend F2 verified (local-stack demo and live polling passed), awaiting owner review; F1 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -42,7 +42,7 @@
 | M6 | M6.5 — Acceptance audit | ✅ Done | 2026-12-20 |
 | F0 | F0 — Design definition and decisions | ✅ Done | 2026-12-20 |
 | F1 | F1 — Scaffold, design system, API client, connection shell | 🔍 In review | — |
-| F2 | F2 — Overview dashboard | ⏸ Not started | — |
+| F2 | F2 — Overview dashboard | 🔍 In review | — |
 | F3 | F3 — Endpoint management | ⏸ Not started | — |
 | F4 | F4 — Events list, detail, and send-event composer | ⏸ Not started | — |
 | F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | ⏸ Not started | — |
@@ -2999,15 +2999,49 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover stat aggregation and overview rendering states; demo shows real data from a local stack; phase reviewed.
 
-*Status:* ⏸ Not started — blocked on F1 review.
+*Status:* 🔍 In review — F2.1, F2.2, and F2.3 automated checks and local-stack browser demo passed (2026-12-20); owner review pending.
 
-### Planned work
+### Deliverables
 
-- Delivery health breakdown using pagination totals for all four statuses; stacked bar plus accessible counts linking to filtered deliveries.
-- Recent deliveries list, recent events list, workspace totals (endpoints, events, deliveries).
-- Auto-refresh while deliveries are `pending`/`retrying`.
-- Loading skeletons, empty states that teach next actions, error banners with retry.
-- Quick actions to send an event and add an endpoint.
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | F2.1 — Overview data and polling | `overviewQueryKeys`, `fetchDeliveryStats()` (five `limit=1` delivery calls), `hasInFlightStats()`, `overviewStatsRefetchInterval()` (5 s while in flight), `recentDeliveriesRefetchInterval()` (4 s while in flight), `computeHealthSegments()` (guards against concurrent count drift), `healthSummaryLabel()` | `FrontEnd/src/lib/overview.ts` |
+| 2 | F2.2 — Overview screen | Header actions ("New endpoint" → `/endpoints?new=1`, "Send event" → `/events?new=1`); Recent deliveries table (last 7, status badge, delivery short ID + copy, event short ID link, `n / 5`, relative time, View all); Recent events feed (last 5, type link, payload preview, relative time, View all); Delivery health stacked proportion bar + linked status legend (`/deliveries?status=...`) + total line; Workspace totals (endpoints, events, deliveries) with API pagination-totals note; loading skeletons, teaching empty states, per-panel error banners with retry, accessible unavailable totals | `FrontEnd/src/pages/OverviewPage.tsx`, `FrontEnd/src/App.tsx` |
+| 3 | F2.2 — Overview styles | Two-column operational grid collapsing below 1080px, ID stack, event feed, stacked health bar + legend, workspace rows using existing design tokens | `FrontEnd/src/styles.css` |
+| 4 | F2.3 — Tests | Unit tests for five-call stats aggregation, polling intervals, and health segment computation; component tests for loading skeletons, empty states, real content, per-panel error/retry recovery, and terminal copy; updated connect-flow restore test to stub Overview API calls | `FrontEnd/src/lib/overview.test.ts`, `FrontEnd/src/pages/OverviewPage.test.tsx`, `FrontEnd/src/pages/ConnectPage.test.tsx` |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Typecheck | `npm run typecheck` in `FrontEnd/` | ✅ Pass (0 errors) |
+| Unit/component tests | `npm test` in `FrontEnd/` | ✅ Pass — 7 files, 51 tests |
+| Production build | `npm run build` in `FrontEnd/` | ✅ Pass — 2292 modules; JS 322.95 kB (101.12 kB gzip), CSS 23.05 kB (5.49 kB gzip) |
+| F2.1 data & polling | `src/lib/overview.test.ts` checks five exact `limit=1` delivery URLs, polling stops when terminal (`false`), polls at 5 s / 4 s when in flight, and segment percentages handle zero and drifting totals | ✅ Pass |
+| F2.2 overview states | `src/pages/OverviewPage.test.tsx` covers loading skeletons, empty workspace, real data across all four panels, linked status counts, header/view-all links, per-panel error recovery via retry, and terminal vs live descriptions | ✅ Pass |
+| Existing connect tests | `src/pages/ConnectPage.test.tsx` updated restore test to stub Overview fetches | ✅ Pass (8/8 tests) |
+| Local-stack live demo | Compose PostgreSQL 16.16 and Redis 7.4.12 healthy; `npm run migrate` confirmed no pending migrations; backend `node dist/main.js` served `http://localhost:3000`; Vite dev server proxied `http://localhost:5173/api` (unauthenticated → `401`). Seeded a fresh `whk_` demo user with 5 endpoints (active 200, active 500/404, inactive) and 6 events (including zero-match). Headless Chrome (CDP) at `1440×900` and `390×844` verified all four panels, linked status counts (`/deliveries?status=...`), workspace totals, header links, zero page overflow, zero leaked API key in DOM, 0 console errors, and 0 page exceptions. | ✅ Pass |
+| Live in-flight polling | Sent an `order.paid` event while running `PROCESS_ROLE=api` so Overview rendered `1 pending` (`33%` emerald / `17%` slate / `50%` crimson) with `"Auto-refreshing every 4s while deliveries are in flight."` and `"Auto-refreshing every 5s while in flight."`. Started `PROCESS_ROLE=worker` with no page reload: Overview polled (6 API calls), updated `4a188726` from `Pending` `0 / 5` to `Success` `1 / 5` in `5,002 ms` (`50%` / `50%`), restored terminal descriptions, and made `0` extra requests over the next `6 s`. | ✅ Pass |
+| Stored-key 401 redirect (browser) | Set an invalid `wds.dashboard.apiKey` in `sessionStorage` and navigated to `/`: Overview's initial API request returned `401`, cleared `sessionStorage`, and redirected to `/connect` (resolving the F1 placeholder caveat). | ✅ Pass |
+| Owner review | F2 presented for review | ⏳ Pending |
+
+### Verification commands
+
+| Step | Command |
+|------|---------|
+| Typecheck | From `FrontEnd/`: `npm run typecheck` |
+| Run tests | From `FrontEnd/`: `npm test` |
+| Production build | From `FrontEnd/`: `npm run build` |
+| Local demo | Start Docker Compose (`docker compose -f Infra/docker-compose.yml up -d --wait`), backend (`PROCESS_ROLE=all npm run dev`), and frontend (`npm run dev` in `FrontEnd/`); connect with a provisioned `whk_` key and verify Overview panels and in-flight polling |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Event total reuse | The Workspace Events total reads `recentEventsQuery.data?.pagination.total` so Overview avoids an extra redundant `GET /api/v1/events?limit=1` request |
+| Drift guard | `computeHealthSegments()` divides by `Math.max(stats.total, sum)` so the stacked bar never overflows 100% if a delivery transitions status between the five `limit=1` requests |
+| Scope discipline | No backend changes and no F3–F5 screens were added; links target the documented routes (`/endpoints?new=1`, `/events?new=1`, `/events/:id`, `/deliveries`, `/deliveries/:id`, `/deliveries?status=...`) |
+| Next task | Review F2 evidence and sign off, then proceed to F3 — Endpoint management. |
 
 ## F3 — Endpoint management
 

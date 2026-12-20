@@ -222,9 +222,9 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
-| ⏸ F2.1 | Overview data and polling | Fetch all and four status totals with five `limit=1` delivery list calls; recent deliveries (7), recent events (5), endpoint/event totals; poll while deliveries are `pending`/`retrying`. | Stats aggregation tests pass; polling stops when deliveries are terminal. |
-| ⏸ F2.2 | Overview screen | Header actions ("Send event", "New endpoint"), recent deliveries table, recent events feed, delivery health stacked bar with linked status counts, workspace totals; loading skeletons, teaching empty states, error banners with retry. | Demo shows real data from the local stack in every panel; no invented data. |
-| ⏸ F2.3 | Phase tests and review | Cover stat aggregation and overview loading, empty, error, and content states. | Tests pass; demo passes; phase reviewed. |
+| ✅ F2.1 | Overview data and polling | Fetch all and four status totals with five `limit=1` delivery list calls; recent deliveries (7), recent events (5), endpoint/event totals; poll while deliveries are `pending`/`retrying`. | Stats aggregation, segment computation, and polling interval tests pass; polling stops when deliveries are terminal. |
+| ✅ F2.2 | Overview screen | Header actions ("Send event", "New endpoint"), recent deliveries table, recent events feed, delivery health stacked bar with linked status counts, workspace totals; loading skeletons, teaching empty states, error banners with retry. | Demo shows real data from the local stack in every panel (desktop `1440×900` and mobile `390×844`), zero console errors, zero overflow, no invented data. |
+| ✅ F2.3 | Phase tests and review | Cover stat aggregation and overview loading, empty, error, and content states. | 7 files / 51 tests, typecheck, and build pass; local-stack browser demo passed (including live `pending` → `success` auto-poll settling and polling stop, plus stale-key `401` redirect); owner review pending. |
 
 **Demo:** open Overview against a local stack and show delivery health, recent events/deliveries, and an in-flight delivery settling.
 

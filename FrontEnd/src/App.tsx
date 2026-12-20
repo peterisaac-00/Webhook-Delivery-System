@@ -1,10 +1,11 @@
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { LayoutDashboard, Send, Webhook, Zap } from "lucide-react";
+import { Send, Webhook, Zap } from "lucide-react";
 
 import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { ConnectPage } from "./pages/ConnectPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
+import { OverviewPage } from "./pages/OverviewPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
 
 function RequireAuth() {
@@ -24,17 +25,7 @@ export default function App() {
       <Route path="/connect" element={<ConnectPage />} />
       <Route element={<RequireAuth />}>
         <Route element={<Layout />}>
-          <Route
-            index
-            element={
-              <PlaceholderPage
-                title="Overview"
-                description="What your webhooks are doing right now."
-                phase="F2"
-                icon={LayoutDashboard}
-              />
-            }
-          />
+          <Route index element={<OverviewPage />} />
           <Route
             path="endpoints"
             element={
