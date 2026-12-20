@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: M6 — Validation and Delivery (in progress); M6.1, M6.2, M6.4, and M6.5 complete; M6.3 awaits manual Railway deploy
+## Current milestone: M6 — Validation and Delivery complete; M6.1–M6.5 complete with live Railway evidence
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -37,7 +37,7 @@
 | M5 | M5.5 — Hardening tests | ✅ Done | 2026-12-19 |
 | M6 | M6.1 — Complete the test suite | ✅ Done | 2026-12-19 |
 | M6 | M6.2 — k6 load test | ✅ Done | 2026-12-19 |
-| M6 | M6.3 — Deploy | 🔶 In progress | — |
+| M6 | M6.3 — Deploy | ✅ Done | 2026-12-20 |
 | M6 | M6.4 — README | ✅ Done | 2026-12-20 |
 | M6 | M6.5 — Acceptance audit | ✅ Done | 2026-12-20 |
 
@@ -2675,7 +2675,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 
 *Goal:* Deploy the production image to Railway with managed PostgreSQL and Redis, apply migrations and secrets through a documented manual runbook, and prove the public HTTPS URL works end to end.
 
-*Done when:* Public URL works end-to-end. *(Status: artifacts and runbook ready; awaiting manual Railway deploy and public-URL verification.)*
+*Done when:* Public URL works end-to-end. *(Status: complete; live Railway deployment and public-URL verification passed on 2026-12-20.)*
 
 ### Deliverables
 
@@ -2685,7 +2685,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | 2 | Production-like Compose stack | Separate `api` and `worker` services from the production image, `postgres:16.16-alpine`, password-protected `redis:7.4.12-alpine` with AOF, one-off `migrate` service built from the Dockerfile `build` stage running `npm run migrate`, healthchecks, `service_completed_successfully` dependency, only the API port published, named volumes, gitignored `.env.prod` template | `Infra/docker-compose.prod.yml`, `Infra/.env.prod.example`, `Infra/.gitignore` |
 | 3 | Public-URL smoke test | Dependency-free Node 24 ESM script (built-in `fetch`/`crypto`): requires HTTPS by default (D30), creates its own webhook.site token, creates a temporary endpoint for a unique `deploy.smoke.<random>` event type, ingests a raw-spacing payload, asserts `delivery_count = 1`, waits for a successful delivery and HTTP 200 attempt 1, verifies webhook.site received `POST` `application/json` with byte-exact payload, event ID header, fresh timestamp, and a valid HMAC-SHA256 signature, then soft-deletes the endpoint unless `--keep` | `scripts/deploy-smoke.mjs` |
 | 4 | Deployment runbook | Chosen host rationale/topology, production contract, prerequisites, secret generation, manual Railway steps (project, Postgres + TCP proxy, migrations, provisioning, `api` and `worker` services, TCP healthcheck, public domain, smoke test, evidence), service-variable table, local production-Compose verification, self-hosted fallback, repeatable migrations, secret rotation, rollback, monitoring limits, troubleshooting, and M6.3 evidence checklist | `Docs/deployment.md` |
-| 5 | Decision and milestone record | D23 updated with the selected target and deployment contract; Phase/todo status set to in progress pending public verification; production stack linked from the Infra README | `Docs/decisions.md`, `Docs/Phase.md`, `Docs/todo.md`, `Infra/README.md` |
+| 5 | Decision and milestone record | D23 updated with the selected target and deployment contract; Phase/todo status records completed live verification; production stack linked from the Infra README | `Docs/decisions.md`, `Docs/Phase.md`, `Docs/todo.md`, `Infra/README.md` |
 
 ### Deployment contract
 
@@ -2700,7 +2700,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Secrets | `SECRET_ENCRYPTION_KEY` (standard base64 of exactly 32 bytes) and `BOOTSTRAP_API_KEY` (≥ 32 chars) set on both services as Railway variables; never committed. `ALLOW_INSECURE_HTTP=false`; `PORT` is Railway-injected; `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30` covers graceful shutdown (M5.3) |
 | Inbound/outbound TLS | Railway terminates inbound TLS at its proxy (D30); outbound endpoint URLs stay HTTPS-only |
 | Rollback | Railway deployment rollback/redeploy to the previous active build for both services; migrations are forward-only and are not reversed by an app rollback |
-| Verification | `node scripts/deploy-smoke.mjs --base-url https://<domain> --api-key whk_...` must print `SMOKE TEST PASSED` and exit `0`; M6.3 is only ✅ after that public-URL run is recorded |
+| Verification | `node scripts/deploy-smoke.mjs --base-url https://<domain> --api-key whk_...` printed `SMOKE TEST PASSED` and exited `0` against the live Railway URL on 2026-12-20 |
 
 ### Acceptance evidence
 
@@ -2711,8 +2711,21 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Compose file validity | `docker compose -f Infra/docker-compose.prod.yml config` with test values for all secrets | ✅ Valid normalized config; only API port published; `migrate` gated with `service_completed_successfully` |
 | Smoke script syntax and argument checks | `node --check scripts/deploy-smoke.mjs`; `--help`; invalid/missing options; HTTP base URL rejected without `--allow-http` | ✅ Passed |
 | Smoke script end-to-end logic | Ran against a temporary mock API that created an endpoint, ingested an event, recorded a successful delivery/attempt, and delivered the byte-exact payload with HMAC headers to a real webhook.site token; the script verified receipt, headers, raw payload, and signature and soft-deleted the endpoint | ✅ `SMOKE TEST PASSED` (exit `0`) |
-| Production image build and Compose stack | `docker build` / `docker compose -f Infra/docker-compose.prod.yml --env-file .env.prod up -d --build`, migrate, provision, local smoke | ⏳ Pending — Docker CLI was present but the Docker engine was not running in the authoring session; commands are in `Docs/deployment.md` |
-| Public URL works end-to-end | Manual Railway deploy per `Docs/deployment.md`, then `node scripts/deploy-smoke.mjs --base-url https://<domain> --api-key whk_...` | ⏳ Pending user deploy; record public URL, commit, UTC date, and smoke output here when verified |
+| Production image build and Compose stack | `docker build` / `docker compose -f Infra/docker-compose.prod.yml --env-file .env.prod up -d --build`, migrate, provision, local smoke | ⏳ Not required for the Railway acceptance path; Railway built and ran the production Dockerfile successfully |
+| Public URL works end-to-end | Railway deployment from commit `d8b0f50421513d194d070231e47588f229ca3c8f`; `node scripts/deploy-smoke.mjs` against the public URL and webhook.site receiver | ✅ Passed: HTTP 200 delivery, byte-exact JSON, valid HMAC, endpoint cleanup; deployment active in EU West |
+
+### Live Railway evidence (2026-12-20)
+
+| Item | Result |
+|------|--------|
+| Railway project/services | API `Webhook-Delivery-System`, worker `exquisite-empathy`, PostgreSQL, and Redis all active; API public HTTPS domain is `https://webhook-delivery-system-production-1685a583.up.railway.app` |
+| Deployment commit | `d8b0f50421513d194d070231e47588f229ca3c8f` (`M6.5 has been completed, add acceptance audit and record pass/fail evidence`) |
+| API startup | `Webhook delivery API listening`, `process_role: api`, Railway-injected `PORT: 8080` |
+| Worker startup | `Webhook delivery worker started`, `process_role: worker`, `worker_concurrency: 5` |
+| Migrations | `prisma migrate deploy` against Railway `DATABASE_PUBLIC_URL`: `No pending migrations to apply` |
+| First production user | `pishak058@gmail.com`, user id `487ddf6e-2f85-4c7e-869a-7e7451ce4fe2`; plaintext API key was generated once and stored outside the repository |
+| Public smoke test | `SMOKE TEST PASSED`; delivery reached webhook.site with HTTP 200 on attempt 1, `application/json`, byte-exact payload, valid HMAC signature, and endpoint cleanup |
+| Repository safety | No application source, schema, package, lockfile, or runtime configuration was changed for this verification; this follow-up updates documentation only |
 
 ### Commands
 
@@ -2739,8 +2752,8 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Smoke test design | The script uses no third-party packages or npm script (D37-safe), requires HTTPS by default so it matches the production transport policy (D30), creates its own receiver token, and cleans up by soft-deleting the temporary endpoint |
 | Railway draining window | Railway sends `SIGTERM` then `SIGKILL` after `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` (default `0`); setting `30` lets the M5.3 graceful shutdown finish in-flight work during deploys/restarts |
 | Docker availability | The authoring environment had the Docker CLI and `desktop-linux` context but the Docker engine/desktop was not running, so the image build and production-Compose run were not executed here. They remain explicit verification steps before or alongside the Railway deploy; the mock-API smoke run covered the script's end-to-end logic and real webhook.site/HMAC verification |
-| Public verification pending | M6.3 stays 🔶 In progress until the manual Railway deploy produces a working public URL and the smoke test output is recorded above |
-| Follow-up | M6.4 README is complete. Still complete the manual Railway deploy in `Docs/deployment.md`, record the public URL and smoke output in the acceptance table above, and mark M6.3 ✅ in `Docs/todo.md` and `Docs/Phase.md`. M6.5 — Acceptance audit follows once M6.3 is verified. |
+| Public verification complete | M6.3 is ✅ complete: Railway deployment is active and the public smoke test output is recorded above |
+| Follow-up | M6.3 live deployment and smoke evidence are complete. Keep the Railway URL and operational verification steps current if the service is redeployed. |
 
 ---
 
@@ -2768,7 +2781,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Single entry point | Root `README.md` is the reviewer start page; detailed decisions/runbook/report remain linked instead of duplicated out of sync |
 | No production change | Docs-only slice: no changes to `BackEnd/src`, Prisma schema/migrations, `package.json`, or lockfile |
 | Runnable instructions | Commands use existing D37 npm scripts or committed CLI/scripts; no new npm script, dependency, or wrapper is added |
-| Demo link honesty | Live public URL is explicitly pending M6.3 manual deploy. The README points to the runbook/evidence checklist and states no public URL is claimed until the smoke test passes |
+| Demo link honesty | Live public URL and successful smoke evidence are recorded in the README and deployment runbook |
 | Runnable demos now | External-receiver demo command, Postman/Newman collection link, local load-test guide, and deploy smoke script help give the reviewer working paths without inventing links |
 | SSRF-accurate demo | The README's demo uses a public HTTPS receiver (`npm run demo -- --url https://webhook.site/<token>`) because production SSRF blocks loopback/private targets; it does not document a loopback bypass |
 | Load metrics | Exact committed Run A/B numbers from `Docs/load-test-report.md`; report treated as one-host measurements, not an SLA; no numeric gate |
@@ -2782,7 +2795,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Trade-offs required by M6.4 covered | Read `README.md` trade-off sections | ✅ At-least-once, HMAC, backoff, and sweeper vs outbox each include decision, why, cost, and mitigation |
 | Runbook included | Reviewed quick start, testing, production topology, deploy verification, secret rotation, failure behavior, rollback, and links to `Docs/deployment.md` | ✅ Reviewer can set up locally, run the demo/API/tests, and follow the deploy runbook |
 | Load metrics included | Compared README table with `Docs/load-test-report.md` Runs A/B | ✅ Throughput, p95/p99, error rate, drain, deliveries, attempts, checks, and environment caveat match |
-| Demo links and statuses | Reviewed demo/key-links table and Project status table | ✅ Live URL pending M6.3, runnable demo/Postman/load/runbook links present; no placeholder URL or fabricated result |
+| Demo links and statuses | Reviewed demo/key-links table and Project status table | ✅ Live URL and smoke result recorded; runnable demo/Postman/load/runbook links present |
 | Links, anchors, fences, and commands | Node check parsed all relative links/anchors, counted fences, and checked referenced npm scripts against `BackEnd/package.json` | ✅ 48 relative links, 31 heading anchors, 24 balanced fences, all scripts resolve (0 broken) |
 | Verifier and smoke help still run | `npm run verify-webhook -- --self-test` from `BackEnd/`; `node scripts/deploy-smoke.mjs --help` from repo root | ✅ 9/9 verifier cases passed; smoke options printed |
 | No production change | `git diff --stat -- BackEnd/src BackEnd/prisma BackEnd/package.json BackEnd/package-lock.json` and `git diff --check` | ✅ Empty production diff; no whitespace errors |
@@ -2804,7 +2817,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Topic | Note |
 |------|------|
 | Docs-only slice | Adds root `README.md` and updates the M6.4 milestone records; no production, schema, package, or lockfile changes |
-| Pending live deploy | M6.3 remains 🔶 until the manual Railway deploy and public-URL smoke test are recorded; the README deliberately shows that status instead of a dead or invented link |
+| Live deploy complete | M6.3 is ✅; the Railway URL, deployment commit, provisioning result, and public smoke output are recorded in this file and `Docs/deployment.md` |
 | Demo command nuance | The README uses the external-receiver form of `npm run demo` (`--url https://...`); the M1.9 loopback default predates production SSRF validation (M3) and loopback targets are now blocked by the production classifier |
 | SSRF wording | README describes the exact v1 blocked ranges rather than claiming all non-public IP space is blocked; deferred ranges/scopes remain as documented in `Docs/decisions.md` |
 | Verifier check | `npm run verify-webhook -- --self-test` still passes 9/9 cases (valid, freshness boundary, bad signature, wrong secret, stale/future timestamp, tampered body/timestamp, malformed signature) |
@@ -2846,7 +2859,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 | Verifier self-test | `npm run verify-webhook -- --self-test` from `BackEnd/` | ✅ 9/9 cases behaved as expected |
 | Postman static count | Node count of collection folders and requests | ✅ 6 folders / 81 requests |
 | Requirement nuances | Reviewed full jitter, per-delivery queue jobs, manual retry new row, receiver-side replay tolerance, and 1 MiB body cap against D10/D12/D13/D15/D29 | ✅ Documented as pass with interpretation notes |
-| Residual gaps | Reconciled audit against M6.3 pending deploy and D4a/D13/D15/D17/D20/D21/D33 deferrals | ✅ Listed honestly; M6.3 stays 🔶 |
+| Residual gaps | Reconciled audit against the completed M6.3 Railway deployment and D4a/D13/D15/D17/D20/D21/D33 deferrals | ✅ Listed honestly; M6.3 is closed |
 | No production change | `git diff --stat -- BackEnd/src BackEnd/prisma BackEnd/package.json BackEnd/package-lock.json` and `git diff --check` | ✅ Empty production diff; no whitespace errors |
 
 ### Commands
@@ -2865,7 +2878,7 @@ npx tsx src/cli/verify-webhook.ts --secret-file secret.txt --timestamp <unix> --
 |------|------|
 | Docs-only slice | Adds `Docs/acceptance-audit.md` and updates `README.md`, `Docs/Phase.md`, and `Docs/todo.md`; no production, schema, package, lockfile, Infra, LoadTests, Postman, or script changes |
 | Verdict | 58 of 58 Details §11 criteria pass against the committed codebase and local stack; no §11 failure |
-| Open gap | M6.3 public Railway deploy and `scripts/deploy-smoke.mjs` public-URL run remain pending manual execution; no public URL claimed |
+| Open gap | No M6.3 deployment gap remains; public Railway deployment and smoke evidence are recorded |
 | Environment | Docker engine was running in this audit, so the Compose PostgreSQL/Redis stack was started and the full suite was re-executed fresh; the production image build was not run |
 | k6/Newman | Not re-run in M6.5; results cited from committed `Docs/load-test-report.md` and the M4.5 record |
 | M6.5 complete | M6.5 done-when is pass/fail evidence recorded, which `Docs/acceptance-audit.md` satisfies even while M6.3's external deploy verification remains open |

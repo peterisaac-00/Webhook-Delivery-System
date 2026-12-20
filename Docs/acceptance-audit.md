@@ -3,9 +3,9 @@
 *Audit date:* 2026-12-20  
 *Audit scope:* Every criterion in [`Docs/Details.md`](Details.md) §11 Acceptance Criteria, checked against the committed repository at the M6.5 slice  
 *Decision references:* Details §11; `Docs/decisions.md` D1–D37  
-*Status:* ✅ Complete — pass/fail evidence recorded
+*Status:* ✅ Complete — local and live Railway pass/fail evidence recorded
 
-**Verdict:** **58 of 58** Details §11 criteria pass against the committed codebase and local PostgreSQL/Redis stack, with **no §11 failure**. Overall v1 delivery is **conditionally accepted**: the M6.3 public Railway deployment and smoke test are still pending manual execution, so no live public URL is claimed yet. The residual gaps, explicit v1 deferrals, and wording nuances are listed in [§4](#4-residual-gaps-deferrals-and-interpretation-notes).
+**Verdict:** **58 of 58** Details §11 criteria pass against the committed codebase and local PostgreSQL/Redis stack, with **no §11 failure**. M6.3 is also live-verified on Railway: API and worker are active, migrations are applied, the first production user is provisioned, and the public smoke test passed end to end. The residual gaps, explicit v1 deferrals, and wording nuances are listed in [§4](#4-residual-gaps-deferrals-and-interpretation-notes).
 
 ## 1. Method and evidence sources
 
@@ -45,8 +45,8 @@
 
 | Item | Status | Note |
 |------|--------|------|
-| M6.3 live public deployment | ⏳ Pending manual execution | Dockerfile, production Compose stack, smoke script, and Railway runbook are committed; no public URL exists until `node scripts/deploy-smoke.mjs` prints `SMOKE TEST PASSED` and the output is recorded in `Docs/todo.md` M6.3 |
-| M6.3 production image / production Compose re-run | ⏳ Not run in this audit | This audit started only the local PostgreSQL/Redis Compose stack for tests; the production image build and smoke run remain M6.3 checklist steps |
+| M6.3 live public deployment | ✅ Complete | API and worker are active on Railway; public URL is `https://webhook-delivery-system-production-1685a583.up.railway.app`; live smoke test printed `SMOKE TEST PASSED` |
+| M6.3 production image / production Compose re-run | ⏳ Not run | The Railway production Docker deployment and public smoke test are verified; the optional local production-Compose reproduction was not required for the Railway acceptance path |
 | k6 load re-run | ⏳ Not re-run | Committed Run A/B measurements from 2026-12-19 reviewed; v1 defines no thresholds, so there is no pass/fail gate to re-assert |
 | Postman/Newman re-run | ⏳ Not re-run | Collection structure counted statically (6 folders / 81 requests); M4.5 recorded 135 assertions, 0 failures |
 
@@ -171,7 +171,7 @@
 
 | Gap | Impact on acceptance | Closure action |
 |-----|----------------------|----------------|
-| M6.3 public Railway deployment and public-URL smoke test are pending manual execution | Does not fail any Details §11 criterion (all pass locally), but the M6 Phase M6.3 done-when condition and README live-link status remain open. No public URL is claimed | Follow `Docs/deployment.md`, deploy `api` and `worker` on Railway, run `node scripts/deploy-smoke.mjs --base-url https://<domain> --api-key whk_...`, record `SMOKE TEST PASSED`, then mark M6.3 ✅ in `Docs/todo.md` and `Docs/Phase.md` |
+| M6.3 live Railway verification | ✅ Closed | The M6.3 done-when condition is satisfied by the active Railway API/worker deployment and live public smoke test. Evidence is recorded in `Docs/todo.md`, `Docs/Phase.md`, `README.md`, and `Docs/deployment.md` |
 
 ### 4.2 Explicit v1 deferrals (not §11 failures)
 
@@ -221,6 +221,6 @@
 
 - Every Details §11 Acceptance Criterion (58/58) has pass evidence in the committed codebase, tests, or committed reports.
 - No functional, security, retry, API, or testing failure was found.
-- The remaining v1 gaps are explicit deferrals (D4a, D13, D15, D17, D20, D21, D33) and the pending M6.3 public Railway deployment/smoke verification; the latter is external to the committed code and tracked in `Docs/todo.md` M6.3.
+- The remaining v1 gaps are explicit deferrals (D4a, D13, D15, D17, D20, D21, D33). The M6.3 Railway deployment and public smoke verification are now closed with live evidence.
 - **M6.5 done-when** ("Pass/fail evidence is recorded") is satisfied by this document.
-- **Next action to close v1:** complete the manual Railway deploy in `Docs/deployment.md`, run `node scripts/deploy-smoke.mjs --base-url https://<domain> --api-key whk_...`, and record `SMOKE TEST PASSED` in `Docs/todo.md` M6.3 before marking M6.3 ✅.
+- **M6.3 closure evidence:** Railway API and worker are active; migrations report no pending work; the production user is provisioned; and `scripts/deploy-smoke.mjs` reported `SMOKE TEST PASSED` with HTTP 200 and valid HMAC verification.

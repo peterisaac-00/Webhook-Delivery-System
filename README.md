@@ -2,13 +2,13 @@
 
 A backend-only webhook delivery service. It accepts authenticated events, fans each event out to the active endpoints subscribed to its event type, delivers signed HTTP requests through a Redis-backed BullMQ worker, retries transient failures with bounded backoff, and keeps every delivery attempt as an auditable database record.
 
-**v1 status (2026-12-20):** M6.1 tests, M6.2 load test, M6.4 README, and M6.5 acceptance audit are complete. M6.3 production artifacts and the deployment runbook are ready, but the public Railway deployment and smoke test are pending manual execution. See [Project status](#project-status) and [Docs/acceptance-audit.md](Docs/acceptance-audit.md) for the honest gaps.
+**v1 status (2026-12-20):** M6.1, M6.2, M6.3, M6.4, and M6.5 are complete. The Railway API and worker are active, Railway PostgreSQL migrations are applied, the first production user is provisioned, and the public smoke test passed end to end. See [Project status](#project-status) and [Docs/acceptance-audit.md](Docs/acceptance-audit.md) for the evidence.
 
 ## Demo and key links
 
 | Entry point | Link / status |
 |-------------|---------------|
-| **Live public API** | **Pending M6.3 manual deploy.** No public URL is claimed until `node scripts/deploy-smoke.mjs` prints `SMOKE TEST PASSED` and is recorded. Runbook and evidence checklist: [Docs/deployment.md](Docs/deployment.md) |
+| **Live public API** | [https://webhook-delivery-system-production-1685a583.up.railway.app](https://webhook-delivery-system-production-1685a583.up.railway.app) — Railway API and worker smoke-tested successfully |
 | **Run the end-to-end demo now** | From `BackEnd/` after local setup: `npm run demo -- --url https://webhook.site/<your-token>` (see [Quick start](#quick-start)) |
 | **API walkthrough** | [Postman/README.md](Postman/README.md) — 16 documented routes, 6 folders, 81 requests; verified locally with Newman at 135 assertions, 0 failures |
 | **Load test results** | [Docs/load-test-report.md](Docs/load-test-report.md) and [LoadTests/README.md](LoadTests/README.md) |
@@ -391,8 +391,8 @@ Docs/          Decisions, architecture, requirements, runbooks, reports, milesto
 | M0–M5 | ✅ Complete | Decisions, skeleton, retries/DLQ, security, full APIs, operational hardening |
 | M6.1 Complete the test suite | ✅ Complete | 43 files / 546 tests passing via `npm test` |
 | M6.2 k6 load test | ✅ Complete | Report committed with environment details; no thresholds |
-| M6.3 Deploy | 🔶 In progress | Dockerfile, production Compose, smoke script, and Railway runbook committed; public URL smoke test awaits manual deploy |
+| M6.3 Deploy | ✅ Complete | Railway API and worker active; migrations applied; production user provisioned; public smoke test passed with HTTP 200, byte-exact JSON, and valid HMAC |
 | M6.4 README | ✅ Complete | This document |
-| M6.5 Acceptance audit | ✅ Complete | [Docs/acceptance-audit.md](Docs/acceptance-audit.md): 58/58 Details §11 criteria pass locally; M6.3 live deploy verification still pending |
+| M6.5 Acceptance audit | ✅ Complete | [Docs/acceptance-audit.md](Docs/acceptance-audit.md): 58/58 Details §11 criteria pass, with live Railway evidence now recorded |
 
 See [Docs/todo.md](Docs/todo.md) for the detailed evidence trail and [Docs/Phase.md](Docs/Phase.md) for the phase plan.

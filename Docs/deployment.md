@@ -390,12 +390,12 @@ Fill this in after the manual Railway deploy; copy the result into
 
 | Evidence | Value |
 |----------|-------|
-| Public API URL | `<https://...up.railway.app>` |
-| Deployed commit | `<git sha>` |
-| Deploy date (UTC) | `<YYYY-MM-DD>` |
-| Services active | `api`, `worker`, `Postgres`, `Redis` |
-| Migrations applied | `npm run migrate` output / `_prisma_migrations` checked |
-| First user provisioned | `user_id`: `<uuid>` (plaintext key stored outside repo) |
-| Smoke test output | `node scripts/deploy-smoke.mjs --base-url https://... --api-key whk_...` → `SMOKE TEST PASSED` |
-| Postgres TCP proxy | Disabled after verification / still enabled intentionally |
-| Notes | Any deviations from this runbook |
+| Public API URL | `<https://webhook-delivery-system-production-1685a583.up.railway.app>` |
+| Deployed commit | `d8b0f50421513d194d070231e47588f229ca3c8f` |
+| Deploy date (UTC) | `2026-12-20` |
+| Services active | `Webhook-Delivery-System` API, `exquisite-empathy` worker, `Postgres`, `Redis` |
+| Migrations applied | `npm run migrate` against Railway `DATABASE_PUBLIC_URL`: `No pending migrations to apply` |
+| First user provisioned | `pishak058@gmail.com`; `user_id`: `487ddf6e-2f85-4c7e-869a-7e7451ce4fe2`; plaintext key stored outside repo |
+| Smoke test output | Live Railway run → `SMOKE TEST PASSED`; HTTP 200 attempt 1, byte-exact JSON, valid HMAC, endpoint cleanup |
+| Postgres TCP proxy | Used for migration/provisioning; disable after verification if it is no longer needed |
+| Notes | No application code changed; Railway-injected API port was `8080`; smoke receiver was `https://webhook.site/1ebe48c1-af74-4753-a0c3-9de126a366c0` and the temporary endpoint was soft-deleted after the successful run |
