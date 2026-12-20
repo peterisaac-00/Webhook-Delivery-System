@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: v2 frontend F4 implementation complete (automated checks pass; live-stack demo not run in this sandbox), awaiting owner review; F1–F3 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
+## Current milestone: v2 frontend F5 implementation complete (automated checks pass; live-stack demo not run in this sandbox), awaiting owner review; F1–F4 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -45,7 +45,7 @@
 | F2 | F2 — Overview dashboard | 🔍 In review | — |
 | F3 | F3 — Endpoint management | 🔍 In review | — |
 | F4 | F4 — Events list, detail, and send-event composer | 🔍 In review | 2026-12-20 |
-| F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | ⏸ Not started | — |
+| F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | 🔍 In review | 2026-12-20 |
 | F6 | F6 — Responsive/a11y polish, docs, final verification | ⏸ Not started | — |
 
 ---
@@ -3139,15 +3139,45 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover retry flow and attempts rendering; demo covers a failing endpoint through retry to success; phase reviewed.
 
-*Status:* ⏸ Not started — blocked on F4 review.
+*Status:* 🔍 Implementation and automated verification complete (2026-12-20); local-stack walkthrough and owner review pending. Docker, PostgreSQL, and Redis are unavailable in this sandbox.
 
-### Planned work
+### Deliverables
 
-- Paginated deliveries list with status filter tabs in the URL (`?status=`), polling when in flight, links to events/details.
-- Delivery detail: summary metadata, event context, endpoint context (graceful when soft-deleted), polling while in flight.
-- Attempts timeline: attempt number, classification badge, HTTP status or no-response state, error text, response body, timestamps.
-- Manual retry button only for `failed` deliveries; loading/error handling; success callout linking to the new delivery row while the original stays failed.
-- 404/error handling for missing or foreign deliveries.
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | F5.1 — Deliveries list | Paginated 20-per-page table; All/Pending/Retrying/Success/Failed status tabs synced to `?status=`; delivery/event links, endpoint ID, attempts `n / 5`, updated time, loading/empty/error states; polls every 3 seconds while the selected filter or a displayed row is pending/retrying | `FrontEnd/src/pages/DeliveriesPage.tsx` |
+| 2 | F5.2 — Detail and related records | Summary metadata plus event payload and endpoint URL/state; calm note when the soft-deleted endpoint returns 404; missing/foreign delivery 404 state; detail and attempts poll every 2.5 seconds while pending/retrying | `FrontEnd/src/pages/DeliveriesPage.tsx` |
+| 3 | Attempts timeline | Newest-first records with attempt number, classification, HTTP status/no-response, error, response body (including an explicitly empty body), and timestamp | `FrontEnd/src/pages/DeliveriesPage.tsx` |
+| 4 | F5.3 — Manual retry | Retry is available only for failed deliveries; loading state, conflict/error banner, success callout linking to the newly created delivery; invalidates list and overview delivery queries; original record remains unchanged | `FrontEnd/src/pages/DeliveriesPage.tsx` |
+| 5 | F5 styles and routes | Responsive list/detail layout, horizontal table behavior, filter tabs, timeline, and `/deliveries/:id` route replacing the F5 placeholder | `FrontEnd/src/styles.css`, `FrontEnd/src/App.tsx` |
+| 6 | F5.4 — Component/helper tests | Covers URL filter and pagination requests, empty/error states, polling intervals, detail context, attempts fields/no-response, deleted endpoint, missing delivery, retry success/conflict, and retry visibility by status | `FrontEnd/src/pages/DeliveriesPage.test.tsx`, `FrontEnd/src/lib/deliveries.test.ts` |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| TypeScript and production build | `npm run build` in `FrontEnd/` | ✅ Pass — TypeScript 0 errors; Vite 2296 modules; JS 362.22 kB (109.88 kB gzip), CSS 31.08 kB (6.78 kB gzip) |
+| Component and helper tests | `npm test -- --reporter=dot` in `FrontEnd/` | ✅ Pass — 11 files, 76 tests |
+| Whitespace check | `git diff --check` | ✅ Pass |
+| F5 live-stack walkthrough | Pending: fail a receiver, inspect the attempts, retry, and observe the new delivery succeed against the local API | ⏸ Not run; Docker, PostgreSQL, and Redis are unavailable in this sandbox |
+| Owner review | F5 presented for review | ⏳ Pending |
+
+### Verification commands
+
+| Step | Command |
+|------|---------|
+| Typecheck + production build | From `FrontEnd/`: `npm run build` |
+| Run tests | From `FrontEnd/`: `npm test` |
+| Local demo | Open `http://localhost:5173/deliveries` against Compose + backend + Vite with a provisioned `whk_` key; inspect a failed delivery, retry it, then follow the new delivery |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Polling | Delivery lists poll at 3 seconds while a live-status tab is selected or any visible row is pending/retrying; detail and attempts stop polling once the delivery is terminal. Interval decisions have unit coverage. |
+| Retry behavior | `POST /deliveries/:id/retry` creates a different delivery ID; the original detail remains failed and can be audited. A `409` is surfaced without mutating the original UI record. |
+| Live demo limitation | Docker, PostgreSQL, and Redis were unavailable in the task sandbox, so only automated API-mocked UI tests were run. |
+| Next task | Complete the local-stack walkthrough and owner review, then proceed to F6 — Responsive/a11y polish, docs, and final verification. |
 
 ## F6 — Polish, accessibility, docs, and final verification
 
