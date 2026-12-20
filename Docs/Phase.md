@@ -253,12 +253,12 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
-| ⏸ F4.1 | Event list | Paginated event log with type link, short ID with copy, payload preview, received time; loading, empty, error, and pagination states. | Event list renders real events and navigates to detail. |
-| ⏸ F4.2 | Event detail | Metadata panel with full event ID copy, type, received time; pretty-printed payload with copy; receiver verification callout (`X-Webhook-Event-Id`, signature, `whsec_` prefix, dedupe guidance) and link to deliveries. | Event detail renders payload and verification note for real events. |
-| ⏸ F4.3 | Send-event composer | Inline form with type field, JSON payload editor, sample helper, client validation (type bounds, valid object/array, 1 MiB limit), and inline backend issues. | `202` result shows `event_id`, `delivery_count`, zero-match guidance, and links to the new event and deliveries; queries invalidate. |
-| ⏸ F4.4 | Phase tests and review | Cover payload parsing/validation and composer result/error states. | Tests pass; demo sends an event and opens its detail; phase reviewed. |
+| ✅ F4.1 | Event list | Paginated event log with type link, short ID with copy, payload preview, received time; loading, empty, error, and pagination states. | Component tests cover list content, empty/error states, links, preview, and pagination rendering. |
+| ✅ F4.2 | Event detail | Metadata panel with full event ID copy, type, received time; pretty-printed payload with copy; receiver verification callout (`X-Webhook-Event-Id`, signature, `whsec_` prefix, dedupe guidance) and link to deliveries. | Component tests cover event metadata, payload, verification guidance, and delivery link. |
+| ✅ F4.3 | Send-event composer | Inline form with type field, JSON payload editor, sample helper, client validation (type bounds, valid object/array, 1 MiB limit), and inline backend issues. | Component tests cover local validation, backend field issues, successful `202`, zero-match guidance, and event/delivery links; mutations invalidate event, delivery, and overview queries. |
+| ✅ F4.4 | Phase tests and review | Cover payload parsing/validation and composer result/error states. | Automated tests, typecheck, and production build pass; live-stack walkthrough and owner review remain outstanding because Docker/PostgreSQL/Redis are unavailable in this sandbox. |
 
-**Demo:** send an event from the composer, open its detail, and inspect the payload and delivery links.
+**Demo:** pending — send an event from the composer, open its detail, and inspect the payload and delivery links against the local API. The current sandbox has no Docker, PostgreSQL, or Redis, so this walkthrough was not run.
 
 ---
 

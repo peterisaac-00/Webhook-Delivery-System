@@ -1,10 +1,11 @@
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { Send, Zap } from "lucide-react";
+import { Send } from "lucide-react";
 
 import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { ConnectPage } from "./pages/ConnectPage";
 import { EndpointsPage } from "./pages/EndpointsPage";
+import { EventsPage } from "./pages/EventsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
@@ -28,17 +29,8 @@ export default function App() {
         <Route element={<Layout />}>
           <Route index element={<OverviewPage />} />
           <Route path="endpoints" element={<EndpointsPage />} />
-          <Route
-            path="events"
-            element={
-              <PlaceholderPage
-                title="Events"
-                description="Every ingested event, kept with the payload that receivers get."
-                phase="F4"
-                icon={Zap}
-              />
-            }
-          />
+          <Route path="events" element={<EventsPage />} />
+          <Route path="events/:id" element={<EventsPage />} />
           <Route
             path="deliveries"
             element={

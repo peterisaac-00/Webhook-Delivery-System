@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: v2 frontend F3 verified (automated checks and live-stack demo passed), awaiting owner review; F1/F2 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
+## Current milestone: v2 frontend F4 implementation complete (automated checks pass; live-stack demo not run in this sandbox), awaiting owner review; F1–F3 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -44,7 +44,7 @@
 | F1 | F1 — Scaffold, design system, API client, connection shell | 🔍 In review | — |
 | F2 | F2 — Overview dashboard | 🔍 In review | — |
 | F3 | F3 — Endpoint management | 🔍 In review | — |
-| F4 | F4 — Events list, detail, and send-event composer | ⏸ Not started | — |
+| F4 | F4 — Events list, detail, and send-event composer | 🔍 In review | 2026-12-20 |
 | F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | ⏸ Not started | — |
 | F6 | F6 — Responsive/a11y polish, docs, final verification | ⏸ Not started | — |
 
@@ -3094,15 +3094,44 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover payload parsing/validation and composer result/error states; demo sends an event and opens its detail; phase reviewed.
 
-*Status:* ⏸ Not started — blocked on F3 review.
+*Status:* 🔍 Implementation and automated verification complete (2026-12-20); local-stack walkthrough and owner review pending. The sandbox does not have Docker, PostgreSQL, or Redis available, so the real-API demo could not be run here.
 
-### Planned work
+### Deliverables
 
-- Paginated event list (type, ID with copy, payload preview, received time).
-- Event detail: metadata, event ID copy, pretty-printed payload with copy, receiver verification note and link to deliveries.
-- Send-event composer: type field, JSON payload editor, sample payload helper, client validation (type bounds, valid object/array, 1 MiB limit), inline backend issues.
-- `202` result panel with `event_id`, `delivery_count`, zero-match guidance, links to the new event and deliveries.
-- Query invalidation for events/deliveries/overview after ingestion.
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | F4.1 — Event list | 20-per-page event table with linked type and ID, short ID + copy, payload preview, received time, pagination, loading skeleton, teaching empty state, and retryable error banner | `FrontEnd/src/pages/EventsPage.tsx` |
+| 2 | F4.2 — Event detail | Owner-scoped API detail view with full ID copy, event type/time, pretty JSON + copy, receiver guidance for event ID/signature/raw body/`whsec_` secret/deduplication, deliveries link, loading and not-found/error states | `FrontEnd/src/pages/EventsPage.tsx`, `FrontEnd/src/App.tsx` |
+| 3 | F4.3 — Send-event composer | Inline form (also opened by `?new=1`) with sample helper, 1–100 character type validation, JSON object/array validation and 1 MiB client cap, field-level backend issue mapping, and `202` result with copy, zero-match guidance, event/delivery links, and query invalidation | `FrontEnd/src/pages/EventsPage.tsx` |
+| 4 | F4 responsive styles | Responsive event table and detail layout; composer, metadata, result, and verification callout styles use existing tokens | `FrontEnd/src/styles.css` |
+| 5 | F4.4 — Tests | Seven component tests cover list rows/links and pagination display, empty/error states, composer validation/sample, `202` result and zero-match guidance, backend field issue, detail metadata/payload/verification, and not-found state; existing payload parser tests remain in `validation.test.ts` | `FrontEnd/src/pages/EventsPage.test.tsx`, `FrontEnd/src/lib/validation.test.ts` |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Typecheck | `npm run build` in `FrontEnd/` (`tsc --noEmit` runs first) | ✅ Pass (0 errors) |
+| Unit/component tests | `npm test -- --reporter=dot` in `FrontEnd/` | ✅ Pass — 9 files, 66 tests |
+| Production build | `npm run build` in `FrontEnd/` | ✅ Pass — 2295 modules; JS 350.81 kB (107.84 kB gzip), CSS 26.24 kB (6.03 kB gzip) |
+| Whitespace check | `git diff --check` | ✅ Pass |
+| F4.1–F4.3 UI walkthrough against live API | Not run: Docker is not installed; PostgreSQL and Redis are unavailable in this sandbox | ⏸ Pending local-stack environment |
+| Owner review | F4 presented for review | ⏳ Pending |
+
+### Verification commands
+
+| Step | Command |
+|------|---------|
+| Typecheck + production build | From `FrontEnd/`: `npm run build` |
+| Run tests | From `FrontEnd/`: `npm test` |
+| Local demo | Open `http://localhost:5173/events?new=1` against Compose + backend + Vite with a provisioned `whk_` key; send an event, open its detail, and inspect the payload and deliveries link |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Query invalidation | Event ingestion invalidates `events`, `deliveries`, recent events/deliveries, and overview delivery statistics. |
+| Live demo limitation | `docker`/`docker compose`, PostgreSQL, and Redis were not present in the task sandbox; no third-party receiver was used. |
+| Next task | Complete the local-stack walkthrough and owner review, then proceed to F5 — Deliveries list, detail, attempts timeline, and manual retry. |
 
 ## F5 — Deliveries list, detail, attempts timeline, manual retry
 
