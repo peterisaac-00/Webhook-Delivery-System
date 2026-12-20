@@ -1,9 +1,10 @@
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { Send, Webhook, Zap } from "lucide-react";
+import { Send, Zap } from "lucide-react";
 
 import { useAuth } from "./auth/AuthContext";
 import { Layout } from "./components/Layout";
 import { ConnectPage } from "./pages/ConnectPage";
+import { EndpointsPage } from "./pages/EndpointsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
@@ -26,17 +27,7 @@ export default function App() {
       <Route element={<RequireAuth />}>
         <Route element={<Layout />}>
           <Route index element={<OverviewPage />} />
-          <Route
-            path="endpoints"
-            element={
-              <PlaceholderPage
-                title="Endpoints"
-                description="Destinations that receive matching events as signed HTTPS POST requests."
-                phase="F3"
-                icon={Webhook}
-              />
-            }
-          />
+          <Route path="endpoints" element={<EndpointsPage />} />
           <Route
             path="events"
             element={

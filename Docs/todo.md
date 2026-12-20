@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: v2 frontend F2 verified (local-stack demo and live polling passed), awaiting owner review; F1 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
+## Current milestone: v2 frontend F3 verified (automated checks and live-stack demo passed), awaiting owner review; F1/F2 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -43,7 +43,7 @@
 | F0 | F0 — Design definition and decisions | ✅ Done | 2026-12-20 |
 | F1 | F1 — Scaffold, design system, API client, connection shell | 🔍 In review | — |
 | F2 | F2 — Overview dashboard | 🔍 In review | — |
-| F3 | F3 — Endpoint management | ⏸ Not started | — |
+| F3 | F3 — Endpoint management | 🔍 In review | — |
 | F4 | F4 — Events list, detail, and send-event composer | ⏸ Not started | — |
 | F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | ⏸ Not started | — |
 | F6 | F6 — Responsive/a11y polish, docs, final verification | ⏸ Not started | — |
@@ -3049,15 +3049,44 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover event-type parsing/validation and endpoint form/dialog behaviors; demo creates, edits, rotates, toggles, deletes an endpoint against the real API; phase reviewed.
 
-*Status:* ⏸ Not started — blocked on F2 review.
+*Status:* 🔍 In review — F3.1, F3.2, F3.3, and F3.4 automated checks and live-stack browser demo passed (2026-12-20); owner review pending.
 
-### Planned work
+### Deliverables
 
-- Paginated endpoint list with URL, event-type chips, active toggle, updated time.
-- Create endpoint form (URL, event types, active) with client validation and backend `validation_error`/`ssrf_blocked` surfacing.
-- Inline edit (URL, event types, active) with SSRF/URL re-validation errors.
-- One-time signing-secret dialog on create and rotate-secret, with copy action and "shown once" warning.
-- Soft delete with confirmation explaining history retention; active/inactive toggle with pending/disabled states; empty/loading/error states.
+| # | Deliverable | Detail | File |
+|---|-------------|--------|------|
+| 1 | F3.1 — Endpoint list and pagination | 20-per-page paginated endpoint table with `keepPreviousData`, truncated mono URLs with full tooltips, event-type chips (max 3 + `+N` overflow chip, empty label), active toggle + text label, relative updated time, icon row actions (Edit / Rotate secret / Delete), loading skeletons, teaching empty state, error retry | `FrontEnd/src/pages/EndpointsPage.tsx`, `FrontEnd/src/App.tsx` |
+| 2 | F3.2 — Create and edit forms | Inline "New endpoint" panel (toggled by header button or `?new=1`) and inline table edit row; reuses `validateEndpointUrl`, `parseEventTypesInput`, `formatEventTypesInput`; surfaces backend `validation_error` field issues and `ssrf_blocked` on both banner and URL field | `FrontEnd/src/pages/EndpointsPage.tsx` |
+| 3 | F3.3 — Secrets and lifecycle actions | Native `SecretDialog` on create and rotate-secret (copy button, "shown once" warning, cleared from state on close); `ConfirmDialog` for rotate-secret and danger soft delete (steps back one page when deleting last row on page > 1); row-scoped pending/disabled toggle with error banner | `FrontEnd/src/pages/EndpointsPage.tsx` |
+| 4 | F3 styles | Inline form grid (collapsing below 1080px), edit row tint, truncated URL cell, chip/overflow pills, toggle cell, row action spacing using existing design tokens | `FrontEnd/src/styles.css` |
+| 5 | F3.4 — Tests & jsdom dialog polyfill | Minimal `HTMLDialogElement.showModal`/`close` polyfill in test setup; 8 component tests covering skeleton, empty/`?new=1`, chips + pagination, client validation + `ssrf_blocked`, create + one-time secret drop, inline edit + toggle error recovery, rotate secret dialog, soft delete page step-back; updated `ConnectPage.test.tsx` `/endpoints` auth test to stub fetch | `FrontEnd/src/test/setup.ts`, `FrontEnd/src/pages/EndpointsPage.test.tsx`, `FrontEnd/src/pages/ConnectPage.test.tsx` |
+
+### Acceptance evidence
+
+| Criterion | Verification performed | Result |
+|-----------|------------------------|--------|
+| Typecheck | `npm run typecheck` in `FrontEnd/` | ✅ Pass (0 errors) |
+| Unit/component tests | `npm test` in `FrontEnd/` | ✅ Pass — 8 files, 59 tests |
+| Production build | `npm run build` in `FrontEnd/` | ✅ Pass — 2294 modules; JS 339.77 kB (105.54 kB gzip), CSS 24.33 kB (5.69 kB gzip) |
+| F3.1–F3.3 live-stack demo | Headless Chrome (CDP) against local Compose + backend (`:3000`) + Vite proxy (`:5173`) with a fresh `whk_` demo user: empty state, `ssrf_blocked` on `https://127.0.0.1/hook`, create `https://postman-echo.com/post` with 4 event types (`+1` overflow chip) + one-time `whsec_` secret dialog (dropped on close), toggle Inactive/Active, inline edit URL, rotate secret confirmation + new `whsec_` secret (dropped on close), mobile `390×844` check (`overflow: false`), soft delete confirmation returning to empty state; 0 console errors, 0 page exceptions | ✅ Pass |
+| Owner review | F3 presented for review | ⏳ Pending |
+
+### Verification commands
+
+| Step | Command |
+|------|---------|
+| Typecheck | From `FrontEnd/`: `npm run typecheck` |
+| Run tests | From `FrontEnd/`: `npm test` |
+| Production build | From `FrontEnd/`: `npm run build` |
+| Local demo | Open `http://localhost:5173/endpoints` against Compose + backend + Vite with a provisioned `whk_` key |
+
+### Notes
+
+| Topic | Note |
+|-------|------|
+| Overview invalidation | Create, edit, toggle, rotate, and delete invalidate `["endpoints"]` and `overviewQueryKeys.endpointsTotal` so Overview stays accurate |
+| Secret hygiene | `revealedSecret` is held only while `SecretDialog` is open and cleared immediately in `onClose` |
+| Next task | Review F3 evidence and sign off, then proceed to F4 — Events list, detail, and send-event composer. |
 
 ## F4 — Events list, detail, and send-event composer
 

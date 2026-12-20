@@ -189,6 +189,12 @@ describe("connect flow", () => {
   });
 
   it("returns to connect when the API reports an unauthorized session", async () => {
+    mockFetch(
+      jsonResponse({
+        data: [],
+        pagination: { limit: 20, offset: 0, total: 0 },
+      }),
+    );
     setStoredApiKey("whk_expired");
     renderApp("/endpoints");
     expect(

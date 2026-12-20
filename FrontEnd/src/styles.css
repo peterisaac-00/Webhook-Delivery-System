@@ -1717,11 +1717,121 @@ dialog.dialog[open] {
 }
 
 /* --------------------------------------------------------------------------
+   Endpoints management (F3)
+   -------------------------------------------------------------------------- */
+
+.page-banner {
+  margin-bottom: 16px;
+}
+
+.inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.inline-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+}
+
+.inline-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.edit-row,
+.edit-row:hover {
+  background: var(--surface-2) !important;
+}
+
+.edit-row-cell {
+  padding: 18px 20px !important;
+}
+
+.edit-row-title {
+  margin-bottom: 14px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.endpoint-url-cell {
+  max-width: 340px;
+}
+
+.endpoint-url {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-width: 360px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  padding: 2px 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-overflow {
+  border-color: var(--border-strong);
+  background: #edf0f5;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.chip-empty {
+  font-size: 13px;
+}
+
+.toggle-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* --------------------------------------------------------------------------
    Responsive
    -------------------------------------------------------------------------- */
 
 @media (max-width: 1080px) {
   .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .inline-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
