@@ -240,7 +240,7 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 | ✅ F3.1 | Endpoint list and pagination | Paginated endpoint list with URL, event-type chips, active toggle, updated time; loading skeleton, empty state, error retry. | List renders real endpoints with 20-per-page pagination, `+N` overflow chips, and all states. |
 | ✅ F3.2 | Create and edit forms | Create endpoint form (URL, event types, active) and inline edit row with client validation mirroring backend rules; surface `validation_error` issues and `ssrf_blocked`. | Tests and live demo cover validation, `ssrf_blocked`, create, and inline edit behaviors. |
 | ✅ F3.3 | Secrets and lifecycle actions | One-time signing-secret dialog on create and rotate-secret with copy action and "shown once" warning; rotate and soft-delete confirmations; active/inactive toggle with pending/disabled states. | Demo creates, edits, rotates, toggles, and deletes an endpoint against the real API; secret never appears outside the dialog. |
-| 🔍 F3.4 | Phase tests and review | Cover endpoint form/dialog behaviors and lifecycle mutations. | 8 files / 59 tests, typecheck, build, and live-stack browser demo pass; owner review pending. |
+| ✅ F3.4 | Phase tests and review | Cover endpoint form/dialog behaviors and lifecycle mutations. | 8 files / 59 tests, typecheck, build, and live-stack browser demo pass; owner review pending. |
 
 **Demo:** create an endpoint, copy its signing secret, edit it, rotate the secret, toggle it inactive/active, and soft-delete it against the real API.
 
