@@ -202,6 +202,7 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 **Goal:** a runnable React + TypeScript + Vite app with the approved design tokens, shared UI primitives, typed API layer, auth-based connection screen, and authenticated layout shell.
 **Docs:** Details — Design Specification (F0); Phase F1; todo.md F1
+**Status:** ✅ Complete — implementation and local-stack browser demo complete (2026-12-20); owner review confirmed (2026-12-21).
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
@@ -209,7 +210,7 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 | ✅ F1.2 | Design system and layout shell | Tokens and base styles from `Docs/Details.md` (`styles.css`); shared primitives (`components/ui.tsx`); ink sidebar with skip link, four nav items, connection card, disconnect, mobile top bar. | Shell matches the design spec and is keyboard reachable. |
 | ✅ F1.3 | Typed API client | Cover all 13 dashboard user routes; parse the D18 envelope and `details.issues`; map network failures; handle `204`; dispatch the global `401` event. | API tests cover parsing, field issues, errors, `204`, and stored-key `401` handling. |
 | ✅ F1.4 | Session, auth state, and connect flow | `sessionStorage` key with blocked-storage guards; AuthProvider validates via `GET /api/v1/endpoints?limit=1` before storing and clears cache on disconnect/401; connect screen with show/hide and friendly `401`/`403`/network errors; redirect back to requested route; placeholders and not-found route. | Connect tests pass; invalid keys are never stored; disconnect/401 returns to `/connect`. |
-| ✅ F1.5 | F1 verification and demo | Run tests for API error parsing, key storage, validation helpers, format helpers, and connect flow; run typecheck, production build, and the local-stack connect demo with a provisioned `whk_` key. | 42/42 tests pass; typecheck and build pass; local-stack browser demo passes (redirect, invalid key, valid key, shell/nav, restore, disconnect, not-found, 0 console errors); F1 owner review pending. |
+| ✅ F1.5 | F1 verification and demo | Run tests for API error parsing, key storage, validation helpers, format helpers, and connect flow; run typecheck, production build, and the local-stack connect demo with a provisioned `whk_` key. | 42/42 tests pass; typecheck and build pass; local-stack browser demo passes (redirect, invalid key, valid key, shell/nav, restore, disconnect, not-found, 0 console errors); F1 owner review confirmed. |
 
 **Demo:** connect with a provisioned `whk_` key, show the shell and navigation, then disconnect and return to the connect screen.
 
@@ -219,12 +220,13 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 **Goal:** an operational overview built from real API data.
 **Docs:** Details — Design Specification §6.2; Phase F2; todo.md F2
+**Status:** ✅ Complete — implementation and local-stack browser demo complete (2026-12-20); owner review confirmed (2026-12-21).
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
 | ✅ F2.1 | Overview data and polling | Fetch all and four status totals with five `limit=1` delivery list calls; recent deliveries (7), recent events (5), endpoint/event totals; poll while deliveries are `pending`/`retrying`. | Stats aggregation, segment computation, and polling interval tests pass; polling stops when deliveries are terminal. |
 | ✅ F2.2 | Overview screen | Header actions ("Send event", "New endpoint"), recent deliveries table, recent events feed, delivery health stacked bar with linked status counts, workspace totals; loading skeletons, teaching empty states, error banners with retry. | Demo shows real data from the local stack in every panel (desktop `1440×900` and mobile `390×844`), zero console errors, zero overflow, no invented data. |
-| ✅ F2.3 | Phase tests and review | Cover stat aggregation and overview loading, empty, error, and content states. | 7 files / 51 tests, typecheck, and build pass; local-stack browser demo passed (including live `pending` → `success` auto-poll settling and polling stop, plus stale-key `401` redirect); owner review pending. |
+| ✅ F2.3 | Phase tests and review | Cover stat aggregation and overview loading, empty, error, and content states. | 7 files / 51 tests, typecheck, and build pass; local-stack browser demo passed (including live `pending` → `success` auto-poll settling and polling stop, plus stale-key `401` redirect); owner review confirmed. |
 
 **Demo:** open Overview against a local stack and show delivery health, recent events/deliveries, and an in-flight delivery settling.
 
@@ -234,13 +236,14 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 **Goal:** full endpoint CRUD and signing-secret handling through the UI.
 **Docs:** Details — Design Specification §6.3; Phase F3; todo.md F3
+**Status:** ✅ Complete — implementation and live-stack browser demo complete (2026-12-20); owner review confirmed (2026-12-21).
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
 | ✅ F3.1 | Endpoint list and pagination | Paginated endpoint list with URL, event-type chips, active toggle, updated time; loading skeleton, empty state, error retry. | List renders real endpoints with 20-per-page pagination, `+N` overflow chips, and all states. |
 | ✅ F3.2 | Create and edit forms | Create endpoint form (URL, event types, active) and inline edit row with client validation mirroring backend rules; surface `validation_error` issues and `ssrf_blocked`. | Tests and live demo cover validation, `ssrf_blocked`, create, and inline edit behaviors. |
 | ✅ F3.3 | Secrets and lifecycle actions | One-time signing-secret dialog on create and rotate-secret with copy action and "shown once" warning; rotate and soft-delete confirmations; active/inactive toggle with pending/disabled states. | Demo creates, edits, rotates, toggles, and deletes an endpoint against the real API; secret never appears outside the dialog. |
-| ✅ F3.4 | Phase tests and review | Cover endpoint form/dialog behaviors and lifecycle mutations. | 8 files / 59 tests, typecheck, build, and live-stack browser demo pass; owner review pending. |
+| ✅ F3.4 | Phase tests and review | Cover endpoint form/dialog behaviors and lifecycle mutations. | 8 files / 59 tests, typecheck, build, and live-stack browser demo pass; owner review confirmed. |
 
 **Demo:** create an endpoint, copy its signing secret, edit it, rotate the secret, toggle it inactive/active, and soft-delete it against the real API.
 
@@ -250,15 +253,16 @@ This plan covers the React dashboard over the existing v1 backend API. It follow
 
 **Goal:** browse events and ingest events from the dashboard.
 **Docs:** Details — Design Specification §6.4; Phase F4; todo.md F4
+**Status:** ✅ Complete — implementation and automated verification complete (2026-12-20); local-stack walkthrough and owner review confirmed (2026-12-21).
 
 | # | Task | Detail | Done when |
 |---|------|--------|-----------|
 | ✅ F4.1 | Event list | Paginated event log with type link, short ID with copy, payload preview, received time; loading, empty, error, and pagination states. | Component tests cover list content, empty/error states, links, preview, and pagination rendering. |
 | ✅ F4.2 | Event detail | Metadata panel with full event ID copy, type, received time; pretty-printed payload with copy; receiver verification callout (`X-Webhook-Event-Id`, signature, `whsec_` prefix, dedupe guidance) and link to deliveries. | Component tests cover event metadata, payload, verification guidance, and delivery link. |
 | ✅ F4.3 | Send-event composer | Inline form with type field, JSON payload editor, sample helper, client validation (type bounds, valid object/array, 1 MiB limit), and inline backend issues. | Component tests cover local validation, backend field issues, successful `202`, zero-match guidance, and event/delivery links; mutations invalidate event, delivery, and overview queries. |
-| ✅ F4.4 | Phase tests and review | Cover payload parsing/validation and composer result/error states. | Automated tests, typecheck, and production build pass; live-stack walkthrough and owner review remain outstanding because Docker/PostgreSQL/Redis are unavailable in this sandbox. |
+| ✅ F4.4 | Phase tests and review | Cover payload parsing/validation and composer result/error states. | Automated tests, typecheck, and production build pass; local-stack walkthrough and owner review confirmed (2026-12-21). |
 
-**Demo:** pending — send an event from the composer, open its detail, and inspect the payload and delivery links against the local API. The current sandbox has no Docker, PostgreSQL, or Redis, so this walkthrough was not run.
+**Demo:** ✅ complete — send an event from the composer, open its detail, and inspect the payload and delivery links against the local API.
 
 ---
 

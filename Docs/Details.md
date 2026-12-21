@@ -439,28 +439,31 @@
 
 ## Open Questions
 
+The following previously open questions have been resolved by official decisions and removed from this list. Their solutions are recorded in `Docs/decisions.md`:
+
+- Payload size limits → D29
+- Input validation rules → D29
+- Request and response schemas for the Ingestion API → D28
+- The HTTP method and content type for deliveries → D25
+- The maximum elapsed time before a delivery is considered failed → D26
+- Retry behavior for validation or SSRF failures → D27
+- TLS or HTTPS requirements → D30
+- API key rotation → D24
+- Exact error response for a rejected endpoint URL → D31
+- Maximum concurrency → D32
+
+The topic-by-topic resolution map is in `Docs/decisions.md` §9 "Open Questions Resolution Map". The questions below remain explicitly deferred in `Docs/decisions.md` §8 (D33) and are not answered for v1.
+
     Scope and Roles
         Rate limits
-        Payload size limits
-
-    Delivery
-        Request and response schemas for the Ingestion API
-        The HTTP method and content type for deliveries
 
     Retry and Failure
-        The maximum elapsed time before a delivery is considered failed
-        Retry behavior for validation or SSRF failures
         Alerting and monitoring
 
     Security
-        TLS or HTTPS requirements
-        API key rotation
-        Exact error response for a rejected endpoint URL
-        Input validation rules
         Audit logging
 
     Performance
-        Maximum concurrency
         Resource limits for the Docker environment
 
 ## Rules

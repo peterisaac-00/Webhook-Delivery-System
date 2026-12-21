@@ -1,6 +1,6 @@
 # Project Todo
 
-## Current milestone: v2 frontend F6 complete (automated checks and browser acceptance pass; F5 live-stack retry walkthrough confirmed by owner locally); F1–F4 awaiting owner review; v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
+## Current milestone: v2 frontend fully complete — F1 through F6 done (all automated checks, demos, and owner reviews complete; F5 live-stack retry walkthrough confirmed by owner locally); v1 backend M6 complete (M6.1–M6.5 complete with live Railway evidence)
 
 | Milestone | Task | Status | Completed on |
 |-----------|------|--------|--------------|
@@ -41,10 +41,10 @@
 | M6 | M6.4 — README | ✅ Done | 2026-12-20 |
 | M6 | M6.5 — Acceptance audit | ✅ Done | 2026-12-20 |
 | F0 | F0 — Design definition and decisions | ✅ Done | 2026-12-20 |
-| F1 | F1 — Scaffold, design system, API client, connection shell | 🔍 In review | — |
-| F2 | F2 — Overview dashboard | 🔍 In review | — |
-| F3 | F3 — Endpoint management | 🔍 In review | — |
-| F4 | F4 — Events list, detail, and send-event composer | 🔍 In review | 2026-12-20 |
+| F1 | F1 — Scaffold, design system, API client, connection shell | ✅ Done | 2026-12-21 |
+| F2 | F2 — Overview dashboard | ✅ Done | 2026-12-21 |
+| F3 | F3 — Endpoint management | ✅ Done | 2026-12-21 |
+| F4 | F4 — Events list, detail, and send-event composer | ✅ Done | 2026-12-21 |
 | F5 | F5 — Deliveries list, detail, attempts timeline, manual retry | ✅ Done | 2026-12-20 |
 | F6 | F6 — Responsive/a11y polish, docs, final verification | ✅ Done | 2026-12-20 |
 
@@ -2936,7 +2936,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests for API error parsing, key storage, validation helpers, and connect flow pass; `npm run build` passes; demo connects with a real provisioned key and shows the shell; phase reviewed.
 
-*Status:* 🔍 In review — automated gates green; local-stack proxy and browser demo passed on 2026-12-20; owner review pending.
+*Status:* ✅ Complete — automated gates green; local-stack proxy and browser demo passed on 2026-12-20; owner review confirmed 2026-12-21.
 
 ### Deliverables
 
@@ -2967,7 +2967,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | Dev proxy | Through `http://127.0.0.1:5173/api/v1/endpoints?limit=1`: freshly provisioned `whk_` key → `200` `{"data":[],"pagination":{"limit":1,"offset":0,"total":0}}`; invalid `whk_` key → `401` `{"error":{"code":"unauthorized","message":"Missing or invalid credentials"}}`. | ✅ Pass |
 | Browser connect demo | Headless Chrome (CDP) on the Vite dev server with a freshly provisioned `whk_` key: unauthenticated `/deliveries` redirected to `/connect` with nothing stored; invalid key showed "That API key was not accepted..." and stored nothing; valid key stored the key, returned to `/deliveries`, showed `Connected`, all four nav items with the active item marked, and never exposed the key in page text; unknown route rendered "Page not found"; disconnect returned to `/connect` and cleared the key; a stored key restored the shell at `/`; 0 console exceptions. | ✅ Pass |
 | Stored-key 401 | Verified by unit/component tests covering the global `401` event clearing session/cache and returning to `/connect`; on the F1 placeholder shell a page reload makes no API call, so the event fires on the first authenticated request in F2+. | ✅ Pass (covered by tests; browser caveat noted) |
-| Owner review | F1 presented at phase gate | ⏳ Pending |
+| Owner review | F1 presented at phase gate | ✅ Confirmed by owner |
 
 ### Verification commands
 
@@ -2989,7 +2989,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | Stored-key 401 caveat | On the F1 placeholder shell no API call runs on load, so a stale stored key is only rejected when the first authenticated request fires; covered by unit/component tests until F2 adds real queries |
 | Local demo environment | Windows + Chrome headless via CDP, 1440×900; temporary E2E script lived in the OS temp folder, not in the repo; provisioned verification keys were not committed or printed |
 | Design reference | `Docs/Details.md` (v2 Product Context + F0 Design Specification); phase plan in `Docs/Phase.md` |
-| Next task | Owner reviews F1 evidence and signs off before F2 starts. |
+| Next task | F1 complete; proceed to F2 — Overview dashboard. |
 
 ---
 
@@ -2999,7 +2999,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover stat aggregation and overview rendering states; demo shows real data from a local stack; phase reviewed.
 
-*Status:* 🔍 In review — F2.1, F2.2, and F2.3 automated checks and local-stack browser demo passed (2026-12-20); owner review pending.
+*Status:* ✅ Complete — F2.1, F2.2, and F2.3 automated checks and local-stack browser demo passed (2026-12-20); owner review confirmed 2026-12-21.
 
 ### Deliverables
 
@@ -3023,7 +3023,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | Local-stack live demo | Compose PostgreSQL 16.16 and Redis 7.4.12 healthy; `npm run migrate` confirmed no pending migrations; backend `node dist/main.js` served `http://localhost:3000`; Vite dev server proxied `http://localhost:5173/api` (unauthenticated → `401`). Seeded a fresh `whk_` demo user with 5 endpoints (active 200, active 500/404, inactive) and 6 events (including zero-match). Headless Chrome (CDP) at `1440×900` and `390×844` verified all four panels, linked status counts (`/deliveries?status=...`), workspace totals, header links, zero page overflow, zero leaked API key in DOM, 0 console errors, and 0 page exceptions. | ✅ Pass |
 | Live in-flight polling | Sent an `order.paid` event while running `PROCESS_ROLE=api` so Overview rendered `1 pending` (`33%` emerald / `17%` slate / `50%` crimson) with `"Auto-refreshing every 4s while deliveries are in flight."` and `"Auto-refreshing every 5s while in flight."`. Started `PROCESS_ROLE=worker` with no page reload: Overview polled (6 API calls), updated `4a188726` from `Pending` `0 / 5` to `Success` `1 / 5` in `5,002 ms` (`50%` / `50%`), restored terminal descriptions, and made `0` extra requests over the next `6 s`. | ✅ Pass |
 | Stored-key 401 redirect (browser) | Set an invalid `wds.dashboard.apiKey` in `sessionStorage` and navigated to `/`: Overview's initial API request returned `401`, cleared `sessionStorage`, and redirected to `/connect` (resolving the F1 placeholder caveat). | ✅ Pass |
-| Owner review | F2 presented for review | ⏳ Pending |
+| Owner review | F2 presented for review | ✅ Confirmed by owner |
 
 ### Verification commands
 
@@ -3041,7 +3041,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | Event total reuse | The Workspace Events total reads `recentEventsQuery.data?.pagination.total` so Overview avoids an extra redundant `GET /api/v1/events?limit=1` request |
 | Drift guard | `computeHealthSegments()` divides by `Math.max(stats.total, sum)` so the stacked bar never overflows 100% if a delivery transitions status between the five `limit=1` requests |
 | Scope discipline | No backend changes and no F3–F5 screens were added; links target the documented routes (`/endpoints?new=1`, `/events?new=1`, `/events/:id`, `/deliveries`, `/deliveries/:id`, `/deliveries?status=...`) |
-| Next task | Review F2 evidence and sign off, then proceed to F3 — Endpoint management. |
+| Next task | F2 complete; proceed to F3 — Endpoint management. |
 
 ## F3 — Endpoint management
 
@@ -3049,7 +3049,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover event-type parsing/validation and endpoint form/dialog behaviors; demo creates, edits, rotates, toggles, deletes an endpoint against the real API; phase reviewed.
 
-*Status:* 🔍 In review — F3.1, F3.2, F3.3, and F3.4 automated checks and live-stack browser demo passed (2026-12-20); owner review pending.
+*Status:* ✅ Complete — F3.1, F3.2, F3.3, and F3.4 automated checks and live-stack browser demo passed (2026-12-20); owner review confirmed 2026-12-21.
 
 ### Deliverables
 
@@ -3069,7 +3069,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | Unit/component tests | `npm test` in `FrontEnd/` | ✅ Pass — 8 files, 59 tests |
 | Production build | `npm run build` in `FrontEnd/` | ✅ Pass — 2294 modules; JS 339.77 kB (105.54 kB gzip), CSS 24.33 kB (5.69 kB gzip) |
 | F3.1–F3.3 live-stack demo | Headless Chrome (CDP) against local Compose + backend (`:3000`) + Vite proxy (`:5173`) with a fresh `whk_` demo user: empty state, `ssrf_blocked` on `https://127.0.0.1/hook`, create `https://postman-echo.com/post` with 4 event types (`+1` overflow chip) + one-time `whsec_` secret dialog (dropped on close), toggle Inactive/Active, inline edit URL, rotate secret confirmation + new `whsec_` secret (dropped on close), mobile `390×844` check (`overflow: false`), soft delete confirmation returning to empty state; 0 console errors, 0 page exceptions | ✅ Pass |
-| Owner review | F3 presented for review | ⏳ Pending |
+| Owner review | F3 presented for review | ✅ Confirmed by owner |
 
 ### Verification commands
 
@@ -3086,7 +3086,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 |-------|------|
 | Overview invalidation | Create, edit, toggle, rotate, and delete invalidate `["endpoints"]` and `overviewQueryKeys.endpointsTotal` so Overview stays accurate |
 | Secret hygiene | `revealedSecret` is held only while `SecretDialog` is open and cleared immediately in `onClose` |
-| Next task | Review F3 evidence and sign off, then proceed to F4 — Events list, detail, and send-event composer. |
+| Next task | F3 complete; proceed to F4 — Events list, detail, and send-event composer. |
 
 ## F4 — Events list, detail, and send-event composer
 
@@ -3094,7 +3094,7 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 
 *Done when:* tests cover payload parsing/validation and composer result/error states; demo sends an event and opens its detail; phase reviewed.
 
-*Status:* 🔍 Implementation and automated verification complete (2026-12-20); local-stack walkthrough and owner review pending. The sandbox does not have Docker, PostgreSQL, or Redis available, so the real-API demo could not be run here.
+*Status:* ✅ Complete — implementation and automated verification complete (2026-12-20); local-stack walkthrough and owner review confirmed 2026-12-21.
 
 ### Deliverables
 
@@ -3114,8 +3114,8 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | Unit/component tests | `npm test -- --reporter=dot` in `FrontEnd/` | ✅ Pass — 9 files, 66 tests |
 | Production build | `npm run build` in `FrontEnd/` | ✅ Pass — 2295 modules; JS 350.81 kB (107.84 kB gzip), CSS 26.24 kB (6.03 kB gzip) |
 | Whitespace check | `git diff --check` | ✅ Pass |
-| F4.1–F4.3 UI walkthrough against live API | Not run: Docker is not installed; PostgreSQL and Redis are unavailable in this sandbox | ⏸ Pending local-stack environment |
-| Owner review | F4 presented for review | ⏳ Pending |
+| F4.1–F4.3 UI walkthrough against live API | Owner-confirmed local-stack walkthrough | ✅ Confirmed by owner |
+| Owner review | F4 presented for review | ✅ Confirmed by owner |
 
 ### Verification commands
 
@@ -3130,8 +3130,8 @@ Frontend phases live in `Docs/Phase.md` under "Webhook Delivery System — v2 Fr
 | Topic | Note |
 |-------|------|
 | Query invalidation | Event ingestion invalidates `events`, `deliveries`, recent events/deliveries, and overview delivery statistics. |
-| Live demo limitation | `docker`/`docker compose`, PostgreSQL, and Redis were not present in the task sandbox; no third-party receiver was used. |
-| Next task | Complete the local-stack walkthrough and owner review, then proceed to F5 — Deliveries list, detail, attempts timeline, and manual retry. |
+| Live demo | Owner confirmed completion of the local-stack walkthrough. |
+| Next task | F4 complete; v2 frontend fully complete (F1–F6). |
 
 ## F5 — Deliveries list, detail, attempts timeline, manual retry
 
